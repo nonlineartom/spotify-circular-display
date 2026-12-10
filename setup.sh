@@ -96,7 +96,7 @@ if command -v udevadm >/dev/null 2>&1; then
 fi
 
 step "Installing verified go-librespot receiver"
-GO_LIBRESPOT_VERSION="${GO_LIBRESPOT_VERSION:-v0.7.4}"
+GO_LIBRESPOT_VERSION="${GO_LIBRESPOT_VERSION:-v0.10.8}"
 case "$(uname -m)" in
     aarch64|arm64) GO_LIBRESPOT_ARCH="arm64" ;;
     x86_64|amd64) GO_LIBRESPOT_ARCH="x86_64" ;;
@@ -105,15 +105,15 @@ case "$(uname -m)" in
 esac
 GO_LIBRESPOT_ARCHIVE="go-librespot_linux_${GO_LIBRESPOT_ARCH}.tar.gz"
 GO_LIBRESPOT_URL="https://github.com/devgianlu/go-librespot/releases/download/${GO_LIBRESPOT_VERSION}/${GO_LIBRESPOT_ARCHIVE}"
-if [ "$GO_LIBRESPOT_VERSION" = "v0.7.4" ]; then
-    case "$GO_LIBRESPOT_ARCH" in
-        arm64) KNOWN_GO_SHA256="62b6c7ebee6abb1f59fa3cf20a9374dd5e8c5c1ca5dab329dd312f66b59faa8d" ;;
-        x86_64) KNOWN_GO_SHA256="ee521eed02100ee4aa9919a147304aed5afc908c5a0c99f515c3da0aed89acf7" ;;
-        armv6_rpi) KNOWN_GO_SHA256="3b9c758a5d3802f65beec7da94861bfa27813566cf493e322ab6f4d7d34ca75a" ;;
-    esac
-else
-    KNOWN_GO_SHA256=""
-fi
+case "$GO_LIBRESPOT_VERSION/$GO_LIBRESPOT_ARCH" in
+    v0.10.8/arm64) KNOWN_GO_SHA256="eb479598e2fc42654c10541621bb4762d20f3af751d9fe528836b63faa0a6444" ;;
+    v0.10.8/x86_64) KNOWN_GO_SHA256="e6998d8b8f37d759f649677f67559988e6a1bef858b7ed16a1efb9cb2e6c817e" ;;
+    v0.10.8/armv6_rpi) KNOWN_GO_SHA256="78b5ce590013c8823390bd00b8cc3bafd1346fc672768a95e04afdcfdc4c1b66" ;;
+    v0.7.4/arm64) KNOWN_GO_SHA256="62b6c7ebee6abb1f59fa3cf20a9374dd5e8c5c1ca5dab329dd312f66b59faa8d" ;;
+    v0.7.4/x86_64) KNOWN_GO_SHA256="ee521eed02100ee4aa9919a147304aed5afc908c5a0c99f515c3da0aed89acf7" ;;
+    v0.7.4/armv6_rpi) KNOWN_GO_SHA256="3b9c758a5d3802f65beec7da94861bfa27813566cf493e322ab6f4d7d34ca75a" ;;
+    *) KNOWN_GO_SHA256="" ;;
+esac
 GO_LIBRESPOT_SHA256="${GO_LIBRESPOT_SHA256:-$KNOWN_GO_SHA256}"
 [ -n "$GO_LIBRESPOT_SHA256" ] \
     || die "Unknown go-librespot release; supply GO_LIBRESPOT_SHA256 for verification"

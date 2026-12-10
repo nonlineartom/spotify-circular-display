@@ -223,7 +223,7 @@ immediately when upgrading a live installation.
 
 The installer:
 
-- verifies the go-librespot v0.7.4 archive and pip bootstrap checksums;
+- verifies the go-librespot v0.10.8 archive and pip bootstrap checksums
 - installs the hash-locked Python environment from `requirements.lock`;
 - optionally installs the separately hash-locked release-test toolchain;
 - merges credentials without replacing existing WLED/security settings;
