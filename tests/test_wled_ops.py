@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import threading
 import time
+import types
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -849,3 +850,60 @@ def test_button_service_reports_an_unwritable_gpio_pipe(tmp_path, backend):
     assert result.returncode == 1
     assert "Read-only file system" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def _hue(monkeypatch, datagrams, light=36):
+    class FakeSocket:
+        def __init__(self, *_args):
+            self.waiting = list(datagrams)
+
+        def setblocking(self, _flag):
+            pass
+
+        def bind(self, _address):
+            pass
+
+        def close(self):
+            pass
+
+        def recvfrom(self, _size):
+            if not self.waiting:
+                raise BlockingIOError
+            return self.waiting.pop(0)
+
+    monkeypatch.setattr(wled_sync.socket, "socket", FakeSocket)
+    return wled_sync.HueFollow("Lamp.local", "192.0.2.9", light)
+
+
+def test_hue_follow_is_off_without_settings():
+    hue = wled_sync.HueFollow("", "", 0)
+    assert hue.sock is None and hue.poll(1.0) is None
+
+
+def test_hue_follow_accepts_only_its_light_from_its_sender_and_expires(monkeypatch):
+    pack = wled_sync.HueFollow.PACKET.pack
+    good = (pack(b"HUE1", 36, 200, 100, 0, 255), ("192.0.2.9", 5000))
+    hue = _hue(monkeypatch, [
+        (pack(b"HUE1", 36, 1, 1, 1, 255), ("192.0.2.66", 5000)),
+        (pack(b"HUE1", 7, 2, 2, 2, 255), ("192.0.2.9", 5000)),
+        (b"junk", ("192.0.2.9", 5000)), good,
+    ])
+    assert hue.poll(10.0) == (200, 100, 0)
+    assert hue.poll(10.0 + hue.MAX_AGE + 1) is None
+    hue.sock.waiting = [good, (pack(b"HUE0", 36, 0, 0, 0, 0), ("192.0.2.9", 5000))]
+    assert hue.poll(30.0) is None
+
+
+def test_hue_follow_colours_only_the_chosen_strip(monkeypatch):
+    hue = _hue(monkeypatch, [])
+    lamp = {"host": "lamp.local", "gamma": 1.0, "brightness": 0.5, "pixel_count": 2}
+    other = {**lamp, "host": "192.0.2.5"}
+    assert hue.frame(lamp, (200, 100, 0), True) == bytes((100, 50, 0)) * 2
+    assert hue.frame(other, (200, 100, 0), True) is None
+    assert hue.frame(lamp, (200, 100, 0), False) is None
+    sent = []
+    sender = types.SimpleNamespace(send=lambda *args: sent.append(args) or True)
+    config = {"devices": [other, lamp], "realtime_timeout_seconds": 2}
+    assert wled_sync._send_idle_hue(sender, config, hue, (200, 100, 0), False) is False
+    assert wled_sync._send_idle_hue(sender, config, hue, (200, 100, 0), True) is True
+    assert [call[0] for call in sent] == ["lamp.local"]

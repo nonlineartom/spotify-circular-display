@@ -15,6 +15,11 @@ numbers, so audit remediation is recorded under `Unreleased`.
   Add `?spin=js` to the display address to compare with the old method; the
   diagnostics panel shows which one is running.
 
+### Added
+
+- One WLED device can follow a Philips Hue light through Home Assistant
+  (`WLED_HUE_*`). This was running on the display but had not been committed.
+
 ### Fixed
 
 - Voice handover checks the household link before touching the receiver, always

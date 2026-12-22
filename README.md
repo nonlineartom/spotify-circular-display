@@ -574,6 +574,20 @@ Per-device bounds are `phase_offset` -1..1 turns, `brightness` 0.05..1 and
 once per identical strip. Runtime health is published atomically as schema v1
 at `/run/spotify-display/wled-status.json`.
 
+One WLED device can follow a Philips Hue light instead of the record's colours.
+Home Assistant sends that light's colour to the display over UDP port 21336; the
+display needs no bridge or Home Assistant credentials. Set these on
+`spotify-wled.service` with a systemd drop-in:
+
+| Setting | Meaning |
+|---|---|
+| `WLED_HUE_DEVICE` | Host of the WLED device, as written in `config.json` |
+| `WLED_HUE_SOURCE` | IPv4 address of the sender; anything else is ignored |
+| `WLED_HUE_LIGHT` | Hue light number |
+| `WLED_HUE_ALWAYS` | `1` keeps following while paused or idle |
+
+The device returns to the record's colours 16 seconds after the feed stops.
+
 ## GPIO
 
 `rpi-lgpio` provides Pi 5-compatible RPi.GPIO semantics. Buttons are wired from
