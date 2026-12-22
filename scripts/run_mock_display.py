@@ -495,6 +495,9 @@ def fake_post(url, *args, **kwargs):
     if url.endswith("/player/volume"):
         with _lock:
             _volume = max(0, min(100, int((kwargs.get("json") or {}).get("volume", _volume))))
+        return FakeResponse(200, {})
+    if url.endswith("/player/seek"):
+        return FakeResponse(200, {})
     if url.endswith("/player/add_to_queue"):
         _queued_uris.append(((kwargs.get("json") or {}).get("uri")) or "")
         return FakeResponse(200, {})

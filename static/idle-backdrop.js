@@ -202,6 +202,7 @@
   const FADE_MS = 700;
   const TWEEN_STEPS = 12;
   const MONITOR_REST_MS = 20 * 1000;
+  const RETRY_MS = 10 * 60 * 1000;
   const TWEEN_STEP_MS = 400;
 
   window.createIdleBackdrop = function (element, options = {}) {
@@ -211,6 +212,8 @@
     let standby = false;
     const shelfParent = element.parentElement;
     let failed = false;
+    let failures = 0;
+    let retryAt = 0;
     let lastFrameAt = 0;
     let frameAverage = 0;
     let frameCount = 0;
@@ -330,6 +333,8 @@
 
     function fallback() {
       failed = true;
+      // Try again on a later return to idle, waiting longer each time.
+      retryAt = Date.now() + Math.min(24, 2 ** failures++) * RETRY_MS;
       stop();
       element.dataset.mode = "static fallback";
     }
@@ -371,6 +376,7 @@
     }
 
     function sync() {
+      if (failed && !scene && requested && Date.now() >= retryAt) failed = false;
       const active = requested && options.enabled !== false && !failed && !motion.matches && !document.hidden;
       if (!active) { stop(); return; }
       if (scene) return;

@@ -478,7 +478,7 @@ def test_missing_profile_context_fails_closed_and_pairing_does_not_wait_for_crat
     assert "missing receiver profile context" in fetcher
     assert "crateProfileSignal(data)" in fetcher
     assert "markCrateProfileUnknown()" in INDEX
-    assert "else markCrateProfileUnknown()" in INDEX
+    assert "else if (outage) markCrateProfileUnknown()" in INDEX
     assert "if (!trusted) markCrateProfileUnknown()" in INDEX
     apply_signal = INDEX.split("function applyCrateProfileSignal", 1)[1].split(
         "function markCrateProfileUnknown", 1
@@ -602,8 +602,6 @@ def test_routine_stream_recycle_keeps_the_shelf_and_reverifies_at_once():
         "if (unknown) throw new Error('a planned recycle cleared the shelf');",
         "if (polls.pop() !== 0) throw new Error('identity was not re-verified immediately');",
     )))
-    # A poll that fails is still a real outage and must fail closed.
-    assert "else markCrateProfileUnknown()" in _js_function("handlePlaybackError")
 
 
 def _run_wled(steps):
@@ -684,6 +682,25 @@ def test_leaving_the_shelf_does_not_restart_the_motor_while_music_plays():
     )))
 
 
+def test_a_lost_connection_or_buffering_does_not_restart_or_freeze_the_record():
+    _run_node("\n".join((
+        "let lastPlaybackSuccessAt = 1, platterInterrupted = false;const PLAYBACK_ERROR_GRACE_MS = 0, diagnostics = {failures:9};",
+        _PLATTER,
+        "let utilityPanelOpen = false, crateTarget = null, crateScroll = 0, flipStartTime = 0, mtGesture = null, minimizeProg = 0;",
+        "function markCrateProfileUnknown() {} function crateProfileSignal() {} function currentProgressMs() {return 0;}",
+        "function setConnectionMessage() {} function renderDiagnostics() {}",
+        *(_js_function(name) for name in ("platterRunning", "resumePlatter", "setSpinTarget",
+                                          "animationNeedsFullRate", "handlePlaybackError")),
+        "state.isPlaying = false;state.isBuffering = true;",
+        "if (!animationNeedsFullRate()) throw new Error('the record froze while buffering');",
+        "handlePlaybackError({status:0});handlePlaybackError({status:0});",
+        "if (spinTarget !== 0 || !platterInterrupted) throw new Error('forgot the music was playing');",
+    )))
+    good_reply = _js_function("applyPlaybackData")
+    assert "(!playbackSeen || platterInterrupted) && platterRunning()) resumePlatter()" in good_reply
+    assert "platterInterrupted = false" in _js_function("applyIdlePlayback")
+
+
 def test_animation_clock_keeps_the_time_spent_drawing():
     _run_node("\n".join((
         "let clock = 1000, lastFrameTime = 1000, animationRaf = null, animationWakeTimer = null;",
@@ -718,3 +735,52 @@ def test_screen_does_not_dim_until_the_music_has_been_off_for_a_while():
         "lastInteractionAt = 700000;if (lastAwakeAt() !== 700000) throw new Error('touch must hold it too');",
     )))
     assert "now - lastAwakeAt() >= DIM_DELAY" in _js_function("animate")
+
+
+def test_one_lost_poll_keeps_the_shelf_but_an_outage_fails_closed():
+    _run_node("\n".join((
+        "let clock = 10000, lastPlaybackSuccessAt = 9000, unknown = 0;const performance = {now:() => clock};",
+        "const PLAYBACK_ERROR_GRACE_MS = 8000, diagnostics = {failures:0}, state = {trackId:null};",
+        "function crateProfileSignal() {return null;} function observeReceiverProfile() {}",
+        "function markCrateProfileUnknown() {unknown++;} function setConnectionMessage() {} function renderDiagnostics() {}",
+        _js_function("handlePlaybackError"),
+        "handlePlaybackError({status:0});handlePlaybackError({status:0});",
+        "if (unknown) throw new Error('a brief blip cleared the shelf');",
+        "handlePlaybackError({status:0});if (unknown !== 1) throw new Error('three failures must fail closed');",
+        "diagnostics.failures = 0;clock = 18000;handlePlaybackError({status:0});",
+        "if (unknown !== 2) throw new Error('a long silence must fail closed');",
+    )))
+
+
+def test_one_skip_press_never_flips_the_record_twice():
+    _run_node("\n".join((
+        "let pendingManualDirection = null, pendingManualAt = 0, pendingManualProgress = 0, answer;const flips = [];",
+        "function currentProgressMs() {return 5000;} function startRecordFlip(way) {flips.push(way);}",
+        "function controlAction() {return new Promise(resolve => {answer = resolve;});}",
+        "async " + _js_function("requestSkip").removeprefix("async "),
+        "(async () => {",
+        "let skip = requestSkip('previous');",
+        "if (pendingManualDirection !== 'previous') throw new Error('direction unknown while waiting');",
+        "startRecordFlip(pendingManualDirection);pendingManualDirection = null;answer(true);await skip;",
+        "if (pendingManualDirection) throw new Error('a second flip is queued');",
+        "skip = requestSkip('next');startRecordFlip('next');pendingManualDirection = null;answer(true);await skip;",
+        "if (flips.join() !== 'previous,next') throw new Error(flips.join());",
+        "skip = requestSkip('next');answer(false);await skip;",
+        "if (pendingManualDirection || flips.length !== 2) throw new Error('a refused skip must not flip');",
+        "})().catch(error => {console.error(error);process.exit(1);});",
+    )))
+
+
+def test_background_refresh_keeps_the_record_someone_is_looking_at():
+    _run_node("\n".join((
+        "const CRATE_SPACING = 100;let crateDrag = null, crateRebuildPending = false, crateSection = 'a', builtCrateSection = 'a';",
+        "let crateScroll = 200, crateTarget = 200, builds = 0;const item = uri => ({uri});",
+        "let crateItems = ['x','y','z'].map(item), crateCards = [1,1,1], crateData = {sections:[{id:'a',items:['x','y','z'].map(item)}]};",
+        "function stableSectionKey(s) {return s.id;} function crateFocusedIndex() {return Math.round(crateScroll / 100);} function layoutCrate() {}",
+        "function buildCrate() {builds++;crateItems = crateData.sections[0].items;crateScroll = crateTarget = 0;}",
+        _js_function("rebuildCrateInPlace"),
+        "rebuildCrateInPlace();if (builds) throw new Error('an unchanged section was rebuilt');",
+        "crateData.sections[0].items = ['new','x','y','z'].map(item);crateDrag = {};rebuildCrateInPlace();",
+        "if (builds || !crateRebuildPending) throw new Error('rebuilt under a finger');",
+        "crateDrag = null;rebuildCrateInPlace();if (crateScroll !== 300) throw new Error('lost the focused record');",
+    )))

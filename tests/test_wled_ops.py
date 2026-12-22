@@ -159,6 +159,14 @@ def test_onevent_uses_locked_atomic_runtime_state(tmp_path):
     assert not list(tmp_path.glob(".spotify-state-*"))
 
 
+def test_onevent_never_imports_from_the_directory_it_runs_in(tmp_path):
+    # The watchdog runs it as root there, and the web server can write there.
+    (tmp_path / "json.py").write_text("open('imported', 'w').close()\nraise SystemExit\n")
+    env = os.environ | {"SPOTIFY_STATE_FILE": str(tmp_path / "state.json"), "PLAYER_EVENT": "network_down"}
+    subprocess.run(["bash", str(ROOT / "onevent.sh")], env=env, cwd=tmp_path, check=True)
+    assert not (tmp_path / "imported").exists()
+
+
 def test_service_templates_render_without_tokens_or_graphical_cycle():
     replacements = {
         "@APP_USER@": "pi",
@@ -268,7 +276,6 @@ def test_graphical_launcher_waits_for_web_readiness_not_receiver_health():
 
 def test_setup_requires_hashed_lockfile_for_dependencies():
     source = (ROOT / "setup.sh").read_text()
-    assert 'python3 -m venv --clear "$PROJECT_DIR/venv"' in source
     assert "requirements.lock is missing" in source
     assert "--require-hashes" in source
     assert '-r "$PROJECT_DIR/requirements.lock"' in source
@@ -280,7 +287,6 @@ def test_setup_requires_hashed_lockfile_for_dependencies():
 
 def test_setup_scopes_touch_calibration_to_the_waveshare_touchscreen():
     source = (ROOT / "setup.sh").read_text()
-    assert 'TOUCH_ROTATION="${TOUCH_ROTATION:-180}"' in source
     assert '180) TOUCH_CALIBRATION_MATRIX="-1 0 1 0 -1 1"' in source
     assert 'TOUCH_ROTATION must be 0, 90, 180 or 270' in source
 
@@ -458,6 +464,30 @@ def test_named_hosts_resolve_once_not_per_datagram(cache_factory, sender_factory
     assert lookups == ["lamp.local"]
     assert sender.sock.sent == [("192.168.24.95", wled_sync.WLED_UDP_PORT)] * 50
     assert sender.sock.blocking is False
+
+
+@pytest.mark.parametrize("pixels", [1, 46, 162, 490])
+def test_short_strips_keep_the_single_drgb_packet(sender_factory, pixels):
+    sender = sender_factory()
+    frame = bytes(range(256)) * 6
+    frame = frame[:pixels * 3]
+    assert sender.send("192.168.24.67", frame, 2)
+    assert sender.sock.packets == [b"\x02\x02" + frame]
+
+
+@pytest.mark.parametrize("pixels", [491, 978, 979, 2048])
+def test_long_strips_are_split_into_indexed_packets(sender_factory, pixels):
+    sender = sender_factory()
+    frame = np.random.default_rng(1).integers(0, 256, pixels * 3, dtype=np.uint8).tobytes()
+    assert sender.send("192.168.24.67", frame, 2)
+    strip = bytearray(pixels * 3)
+    for packet in sender.sock.packets:
+        assert packet[:2] == b"\x04\x02"
+        assert len(packet) <= 4 + 489 * 3
+        start = int.from_bytes(packet[2:4], "big") * 3
+        strip[start:start + len(packet) - 4] = packet[4:]
+    assert bytes(strip) == frame
+    assert sender.diagnostics()["udp_datagrams_queued"] == len(sender.sock.packets)
 
 
 def test_literal_ip_hosts_are_never_resolved(cache_factory, sender_factory):
@@ -645,7 +675,7 @@ def test_mdns_device_names_are_accepted_in_config():
 
 def run_watchdog(tmp_path, *, active=(), failed=(), marker=False, ticks=8,
                  dns_down=(), wifi_state="100 (connected)", gateway=True, session=True,
-                 web="answers", **settings):
+                 paired=True, web="answers", **settings):
     """Run the real watchdog loop against stubbed system commands.
 
     dns_down lists the loop numbers (0 also covers the start-up probe) in which
@@ -678,7 +708,7 @@ esac""",
         "ss": 'echo "users:((pid=42,fd=9))"' if session else "exit 0",
         "curl": "case \"$*\" in */api/info) exit %d;; esac"
                 % {"answers": 0, "hangs": 28}[web],
-        "pkill": "exit 1",
+        "pkill": f'echo "$*" >> "{tmp_path}/pkill"; exit 1',
         "timeout": 'shift; exec "$@"',
         "systemctl": f"""
 case "$1" in
@@ -692,12 +722,17 @@ esac""",
         "sleep": f'echo x >> "{tmp_path}/ticks"; [ "$(wc -l < "{tmp_path}/ticks")" -lt {ticks} ] || kill "$PPID"',
     }
     (tmp_path / "ticks").write_text("")
+    # An unpaired go-librespot writes the same file with empty credentials.
+    (tmp_path / "state.json").write_text(json.dumps({
+        "device_id": "abc", "credentials": {"username": "", "data": "c2VjcmV0" if paired else None},
+    }, indent=1))
     for name, body in stubs.items():
         (commands / name).write_text("#!/bin/bash\n" + body + "\n")
         (commands / name).chmod(0o755)
     subprocess.run(["bash", str(ROOT / "network_watchdog.sh")], timeout=30, capture_output=True,
                    env={"PATH": f"{commands}:/usr/bin:/bin", "SWAP_MARKER": str(swap),
-                        "SPOTIFY_STATE_FILE": str(tmp_path / "state.json")}
+                        "SPOTIFY_STATE_FILE": str(tmp_path / "playback.json"),
+                        "RECEIVER_STATE_DIR": str(tmp_path)}
                    | {name: str(value) for name, value in settings.items()})
     return calls.read_text().split("\n")[:-1], swap.exists()
 
@@ -723,6 +758,22 @@ def test_watchdog_leaves_deliberate_stops_and_the_fallback_alone(tmp_path):
 
 
 DISPLAY = "spotify-display.service"
+
+
+def test_receiver_nobody_has_paired_yet_is_not_restarted(tmp_path):
+    assert run_watchdog(tmp_path, active=[GO], session=False, paired=False)[0] == []
+    paired = tmp_path / "paired"
+    paired.mkdir()
+    assert run_watchdog(paired, active=[GO], session=False, ticks=5)[0] == [f"restart {GO}"]
+
+
+def test_wifi_prompt_cleanup_uses_names_the_kernel_can_match(tmp_path):
+    run_watchdog(tmp_path, active=[GO], dns_down=[0, 1], ticks=2, gateway=False,
+                 wifi_state="30 (disconnected)", KIOSK_USER=os.environ.get("USER", "root"))
+    patterns = [line.split() for line in (tmp_path / "pkill").read_text().splitlines()]
+    assert {pattern[-1] for pattern in patterns} == {"nm-connection-editor"[:15], "nm-applet"}
+    # Exact process names for one user only, never a command-line search.
+    assert all(pattern[0] == "-u" and pattern[2] == "-x" and len(pattern) == 4 for pattern in patterns)
 
 
 def test_watchdog_does_nothing_while_everything_is_healthy(tmp_path):

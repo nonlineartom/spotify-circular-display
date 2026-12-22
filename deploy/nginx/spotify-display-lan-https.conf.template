@@ -5,6 +5,16 @@
 # There is deliberately no port 80 listener, wildcard listener, IPv6 listener,
 # Web API proxy, ACME client, tunnel, or certificate-renewal hook here.
 
+# Flask sees every phone as 127.0.0.1 and allows 20 pairing attempts a minute in
+# total. Limit each phone below that, so one device cannot lock out the others.
+map $arg_pair $spotify_display_pair_client {
+    ""      "";
+    default $binary_remote_addr;
+}
+limit_req_zone $binary_remote_addr zone=spotify_display_pair:1m rate=6r/m;
+limit_req_zone $spotify_display_pair_client zone=spotify_display_join:1m rate=6r/m;
+limit_req_status 429;
+
 # Reject unknown SNI before presenting the certificate. Binding to one concrete
 # RFC1918 address also prevents nginx from accepting this site on another NIC.
 server {
@@ -44,6 +54,7 @@ server {
     # A valid one-use pairing URL is exactly 12 Crockford Base32 characters.
     location ~* "^/pair/[0-9A-HJKMNP-TV-Z]{12}$" {
         limit_except GET { deny all; }
+        limit_req zone=spotify_display_pair burst=5 nodelay;
         proxy_pass http://127.0.0.1:@FLASK_PORT@;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -69,6 +80,8 @@ server {
     # Only the browser-facing OAuth handoff pages are reachable from the LAN.
     location ~ ^/(join|login|callback|connect)$ {
         limit_except GET { deny all; }
+        # Counts only the legacy /join?pair= links.
+        limit_req zone=spotify_display_join burst=5 nodelay;
         proxy_pass http://127.0.0.1:@FLASK_PORT@;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -85,7 +98,8 @@ server {
         proxy_set_header Content-Length "";
         proxy_connect_timeout 2s;
         proxy_send_timeout 10s;
-        proxy_read_timeout 15s;
+        # The callback makes two Spotify calls of up to 10s each before replying.
+        proxy_read_timeout 30s;
         proxy_cache off;
     }
 

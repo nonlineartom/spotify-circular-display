@@ -2,7 +2,7 @@
 """WLED ambient sync — mirror album-art colors and track progress on a WLED strip.
 
 While Spotify is playing, this service streams a full per-pixel buffer to WLED
-over UDP DRGB at a few Hz. The buffer is a gradient interpolated across the
+over UDP DRGB (DNRGB for long strips) at a few Hz. The buffer is a gradient interpolated across the
 extracted album-art palette, with a small "dim band" whose position along the
 strip reflects how far through the track we are.
 
@@ -50,6 +50,10 @@ NOW_PLAYING_URL = os.environ.get(
 )
 WLED_UDP_PORT = 21324
 DRGB_PROTOCOL_ID = 2
+DRGB_MAX_PIXELS = 490
+# DNRGB adds a 16-bit start index, so longer strips are sent in several packets.
+DNRGB_PROTOCOL_ID = 4
+DNRGB_MAX_PIXELS = 489
 
 NOW_PLAYING_POLL_SECONDS = 2.0
 CONFIG_RELOAD_SECONDS = 2.0
@@ -786,6 +790,16 @@ class HostAddressCache:
             thread.join(timeout=0.1)
 
 
+def _frame_packets(frame, timeout_seconds):
+    if len(frame) <= DRGB_MAX_PIXELS * 3:
+        return [struct.pack("BB", DRGB_PROTOCOL_ID, timeout_seconds) + frame]
+    return [
+        struct.pack(">BBH", DNRGB_PROTOCOL_ID, timeout_seconds, start)
+        + frame[start * 3:(start + DNRGB_MAX_PIXELS) * 3]
+        for start in range(0, len(frame) // 3, DNRGB_MAX_PIXELS)
+    ]
+
+
 class WledSender:
     def __init__(self, *, addresses=None, sock=None, clock=None):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) if sock is None else sock
@@ -821,14 +835,15 @@ class WledSender:
             self._warn(host, f"waiting for background DNS for {host}; other lights continue")
             return False
         timeout_seconds = _realtime_timeout(timeout_seconds)
-        packet = struct.pack("BB", DRGB_PROTOCOL_ID, timeout_seconds) + frame
+        packets = _frame_packets(frame, timeout_seconds)
         try:
-            self.sock.sendto(packet, (address, WLED_UDP_PORT))
-            self._sent_count += 1
+            for packet in packets:
+                self.sock.sendto(packet, (address, WLED_UDP_PORT))
+                self._sent_count += 1
             now = self._clock()
             self._record_send_gap(host, now, timeout_seconds)
             if host not in self._first_sent_hosts:
-                print(f"wled_sync: first DRGB packet sent ({len(packet)} bytes) to {host}:{WLED_UDP_PORT}", flush=True)
+                print(f"wled_sync: first frame sent ({len(packets)} packet(s), {sum(map(len, packets))} bytes) to {host}:{WLED_UDP_PORT}", flush=True)
                 self._first_sent_hosts.add(host)
                 if self._last_log_time == 0.0:
                     self._last_log_time = now

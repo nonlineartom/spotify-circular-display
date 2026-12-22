@@ -8,9 +8,17 @@
     const keyboard=root.createTouchKeyboard({element:$("vinyl-keyboard"),onDone:search});
     function showKeyboard() {if(!open||pending)return;keyboard.open(input,{doneLabel:"Search"});input.setAttribute("aria-expanded","true");}
     function hideKeyboard() {keyboard.close();input.setAttribute("aria-expanded","false");}
+    // Disabling the focused control drops focus to the page, out of reach of
+    // this dialog's Escape and Tab handling. Park it, then give it back.
+    let parked=null;
     function busy(value) {
+      if(value&&!pending&&modal.contains(document.activeElement)) {parked=document.activeElement;$("vinyl-editor-close").focus({preventScroll:true});}
       pending=value;$("vinyl-search-submit").disabled=value;input.disabled=value;
       for(const button of results.querySelectorAll("button"))button.disabled=value||button.dataset.added==="true";
+      if(!value&&parked) {
+        if(open&&document.activeElement===$("vinyl-editor-close")&&parked.isConnected&&!parked.disabled)parked.focus({preventScroll:true});
+        parked=null;
+      }
     }
     function close(restore=true) {
       if(!open)return;open=false;epoch++;if(controller)controller.abort();controller=null;hideKeyboard();
@@ -32,7 +40,7 @@
         if(!bridge.acceptProfile(data,profile.revision)) {close(false);return null;}
         return data;
       } catch(error) {
-        if(open&&serial===epoch)status.textContent=error.name==="AbortError"?"Spotify took too long to respond. Please try again.":error.message;
+        if(open&&serial===epoch)status.textContent=error.name==="AbortError"?"Spotify took too long to respond. Please try again.":error instanceof TypeError||error instanceof SyntaxError?"The display isn't responding. Please try again shortly.":error.message;
         return null;
       } finally {clearTimeout(timeout);if(serial===epoch){controller=null;busy(false);}}
     }
@@ -42,6 +50,7 @@
       changed=true;
       const data=await request("/api/vinyls",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({uri:item.uri,profile_epoch:bridge.getProfile().epoch})});
       if(!data)return;
+      if(document.activeElement===button)$("vinyl-editor-close").focus({preventScroll:true});
       button.textContent="In Vinyls ✓";button.dataset.added="true";button.disabled=true;
       button.setAttribute("aria-label",`${data.item.title} is in Vinyls`);
       status.textContent=data.added?`${data.item.title} is now in Vinyls.`:`${data.item.title} is already in Vinyls.`;

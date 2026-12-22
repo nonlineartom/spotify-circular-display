@@ -7,21 +7,32 @@ CONFIG="$PROJECT_DIR/config.json"
 APP_USER="${APP_USER:-${SUDO_USER:-$USER}}"
 APP_GROUP="${APP_GROUP:-spotify-display}"
 BACKLIGHT_GROUP="spotify-backlight"
-DISPLAY_PORT="${DISPLAY_PORT:-5000}"
-DISPLAY_BACKEND="${DISPLAY_BACKEND:-chromium}"
-ENABLE_GPIO_BUTTONS="${ENABLE_GPIO_BUTTONS:-0}"
 INSTALL_RASPOTIFY_FALLBACK="${INSTALL_RASPOTIFY_FALLBACK:-0}"
 INSTALL_TEST_DEPS="${INSTALL_TEST_DEPS:-0}"
 STAGED_INSTALL="${STAGED_INSTALL:-0}"
-TOUCH_ROTATION="${TOUCH_ROTATION:-180}"
-# Optional directory for vinyls.json and idle_playlists.json that outlives
-# releases. A previous choice is remembered, so upgrades need not repeat it.
-DATA_DIR_DROPIN="spotify-display.service.d/data-dir.conf"
-DATA_DIR="${DATA_DIR:-$(sed -n 's/^# DATA_DIR=//p' "/etc/systemd/system/$DATA_DIR_DROPIN" 2>/dev/null || true)}"
+# These choices are remembered, so a later run or release need not repeat them.
+# DATA_DIR optionally keeps vinyls.json and idle_playlists.json outside releases.
+SETTINGS_FILE="/etc/spotify-display/install.env"
+CHANGED_OPTIONS=""
+for option in DATA_DIR= DISPLAY_BACKEND=chromium DISPLAY_PORT=5000 \
+        ENABLE_GPIO_BUTTONS=0 TOUCH_ROTATION=180; do
+    name="${option%%=*}"
+    remembered="$(sed -n "s/^$name=//p" "$SETTINGS_FILE" 2>/dev/null || true)"
+    chosen="${!name:-${remembered:-${option#*=}}}"
+    [ -z "$remembered" ] || [ "$chosen" = "$remembered" ] \
+        || CHANGED_OPTIONS="$CHANGED_OPTIONS $name ($remembered -> $chosen)"
+    printf -v "$name" '%s' "$chosen"
+done
 TEMP_ROOT="$(mktemp -d)"
 CONFIG_TMP=""
+VENV_BUILD=""
 cleanup() {
     rm -rf "$TEMP_ROOT"
+    [ -z "$VENV_BUILD" ] || rm -rf "$VENV_BUILD"
+    if [ ! -e "$PROJECT_DIR/venv" ] && [ -d "$PROJECT_DIR/.venv/replaced" ]; then
+        rm -f "$PROJECT_DIR/venv"
+        mv "$PROJECT_DIR/.venv/replaced" "$PROJECT_DIR/venv"
+    fi
     [ -z "${CONFIG_TMP:-}" ] || rm -f "$CONFIG_TMP"
 }
 trap cleanup EXIT
@@ -57,6 +68,8 @@ case "$TOUCH_ROTATION" in
     *) die "TOUCH_ROTATION must be 0, 90, 180 or 270" ;;
 esac
 
+[ -z "$CHANGED_OPTIONS" ] || warn "Changing remembered options:$CHANGED_OPTIONS"
+
 RECEIVER_BIN_DIR="/usr/local/bin"
 SYSTEM_UNIT_DIR="/etc/systemd/system"
 TMPFILES_DIR="/etc/tmpfiles.d"
@@ -69,6 +82,7 @@ if [ "$STAGED_INSTALL" = "1" ]; then
     SYSTEM_UNIT_DIR="$STAGE_DIR/system"
     TMPFILES_DIR="$STAGE_DIR/tmpfiles.d"
     USER_SYSTEMD_DIR="$STAGE_DIR/user"
+    SETTINGS_FILE="$STAGE_DIR/install.env"
     sudo rm -rf "$STAGE_DIR"
     sudo install -d -m 0755 "$PROJECT_DIR/build" "$STAGE_DIR" \
         "$RECEIVER_BIN_DIR" "$SYSTEM_UNIT_DIR" "$TMPFILES_DIR"
@@ -196,22 +210,46 @@ step "Creating pinned Python environment"
     || die "requirements.lock is missing; refusing an unverified dependency install"
 python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' \
     || die "Python 3.10 or newer is required by the locked runtime"
-# Recreate instead of reusing: entry-point shebangs embed the absolute venv
-# path, and stale packages would otherwise survive a versioned-directory move.
-python3 -m venv --clear "$PROJECT_DIR/venv"
-PIP_WHEEL="pip-25.1.1-py3-none-any.whl"
-PIP_WHEEL_URL="https://files.pythonhosted.org/packages/29/a2/d40fb2460e883eca5199c62cfc2463fd261f760556ae6290f88488c362c0/${PIP_WHEEL}"
-PIP_WHEEL_SHA256="2913a38a2abf4ea6b64ab507bd9e967f3b53dc1ede74b01b0931e1ce548751af"
-curl --fail --location --proto '=https' --tlsv1.2 \
-    "$PIP_WHEEL_URL" -o "$TEMP_ROOT/$PIP_WHEEL"
-printf '%s  %s\n' "$PIP_WHEEL_SHA256" "$TEMP_ROOT/$PIP_WHEEL" \
-    | sha256sum --check --status || die "pip bootstrap checksum mismatch"
-"$PROJECT_DIR/venv/bin/python" -m pip install --no-index \
-    "$TEMP_ROOT/$PIP_WHEEL" -q
-# rpi-lgpio deliberately replaces the incompatible RPi.GPIO distribution.
-"$PROJECT_DIR/venv/bin/python" -m pip uninstall -y RPi.GPIO >/dev/null 2>&1 || true
-PYPI=1 "$PROJECT_DIR/venv/bin/python" -m pip install --only-binary=:all: \
-    --no-binary=lgpio --require-hashes -r "$PROJECT_DIR/requirements.lock" -q
+# venv is a link to an environment that was built, complete, at its final path
+# (entry-point shebangs embed it). A failed download or lgpio build therefore
+# leaves the live one in place, and an unchanged one is not rebuilt.
+VENV_ID="pi-$({ python3 -V; echo "$PROJECT_DIR"; cat "$PROJECT_DIR/requirements.lock"; } \
+    | sha256sum | cut -c1-12)"
+VENV_CURRENT="$(readlink "$PROJECT_DIR/venv" || true)"
+if [ "$VENV_CURRENT" = ".venv/$VENV_ID" ] && [ -x "$PROJECT_DIR/venv/bin/waitress-serve" ]; then
+    warn "The Python environment already matches requirements.lock; keeping it."
+else
+    VENV_BUILD="$PROJECT_DIR/.venv/$VENV_ID"
+    rm -rf "$VENV_BUILD"
+    python3 -m venv "$VENV_BUILD"
+    PIP_WHEEL="pip-25.1.1-py3-none-any.whl"
+    PIP_WHEEL_URL="https://files.pythonhosted.org/packages/29/a2/d40fb2460e883eca5199c62cfc2463fd261f760556ae6290f88488c362c0/${PIP_WHEEL}"
+    PIP_WHEEL_SHA256="2913a38a2abf4ea6b64ab507bd9e967f3b53dc1ede74b01b0931e1ce548751af"
+    curl --fail --location --proto '=https' --tlsv1.2 \
+        "$PIP_WHEEL_URL" -o "$TEMP_ROOT/$PIP_WHEEL"
+    printf '%s  %s\n' "$PIP_WHEEL_SHA256" "$TEMP_ROOT/$PIP_WHEEL" \
+        | sha256sum --check --status || die "pip bootstrap checksum mismatch"
+    "$VENV_BUILD/bin/python" -m pip install --no-index \
+        "$TEMP_ROOT/$PIP_WHEEL" -q
+    # rpi-lgpio deliberately replaces the incompatible RPi.GPIO distribution.
+    "$VENV_BUILD/bin/python" -m pip uninstall -y RPi.GPIO >/dev/null 2>&1 || true
+    PYPI=1 "$VENV_BUILD/bin/python" -m pip install --only-binary=:all: \
+        --no-binary=lgpio --require-hashes -r "$PROJECT_DIR/requirements.lock" -q
+    if [ -d "$PROJECT_DIR/venv" ] && [ ! -L "$PROJECT_DIR/venv" ]; then
+        rm -rf "$PROJECT_DIR/.venv/replaced"
+        mv "$PROJECT_DIR/venv" "$PROJECT_DIR/.venv/replaced"
+    fi
+    ln -sfn ".venv/$VENV_ID" "$PROJECT_DIR/venv"
+    VENV_BUILD=""
+    # The running server still imports from the environment it started with, so the
+    # previous one stays until the next rebuild.
+    for old_venv in "$PROJECT_DIR"/.venv/pi-* "$PROJECT_DIR/.venv/replaced"; do
+        case "$old_venv" in
+            "$PROJECT_DIR/.venv/$VENV_ID"|"$PROJECT_DIR/$VENV_CURRENT") ;;
+            *) rm -rf "$old_venv" ;;
+        esac
+    done
+fi
 if [ "$INSTALL_TEST_DEPS" = "1" ]; then
     [ -f "$PROJECT_DIR/requirements-test.lock" ] \
         || die "requirements-test.lock is missing; refusing an unverified test install"
@@ -262,14 +300,6 @@ if [ -n "$DATA_DIR" ]; then
     [ -d "$DATA_DIR" ] \
         || sudo install -d -o "$APP_USER" -g "$APP_GROUP" -m 0750 "$DATA_DIR"
     sudo -u "$APP_USER" test -w "$DATA_DIR" || die "$DATA_DIR is not writable by $APP_USER"
-    # The live release may still be adding records during a staged install, so
-    # there the collection is copied at cutover instead.
-    if [ "$STAGED_INSTALL" = "0" ] && [ ! -e "$DATA_DIR/vinyls.json" ] \
-            && [ -f "$PROJECT_DIR/data/vinyls.json" ]; then
-        sudo install -o "$APP_USER" -g "$APP_GROUP" -m 0640 \
-            "$PROJECT_DIR/data/vinyls.json" "$DATA_DIR/vinyls.json"
-        warn "Copied the Vinyls collection to $DATA_DIR."
-    fi
     HOUSE_PICKS="$PROJECT_DIR/idle_playlists.json"
     if [ -f "$HOUSE_PICKS" ] && [ ! -L "$HOUSE_PICKS" ]; then
         if [ ! -e "$DATA_DIR/idle_playlists.json" ]; then
@@ -323,14 +353,21 @@ render_service "$PROJECT_DIR/tmpfiles.d/spotify-display.conf" \
 if [ -n "$DATA_DIR" ]; then
     # A drop-in survives re-rendering the unit in later releases.
     printf '%s\n' \
-        "# DATA_DIR=$DATA_DIR" \
         '[Service]' \
         "Environment=\"SPOTIFY_DISPLAY_VINYLS=$DATA_DIR/vinyls.json\"" \
         "ReadWritePaths=\"-$DATA_DIR\"" \
+        '# The running server may still add records until it restarts, so the' \
+        '# collection is copied then. An existing file is never overwritten.' \
+        "ExecStartPre=-/bin/cp -n data/vinyls.json \"$DATA_DIR/vinyls.json\"" \
         > "$TEMP_ROOT/data-dir.conf"
     sudo install -d -m 0755 "$SYSTEM_UNIT_DIR/spotify-display.service.d"
-    sudo install -m 0644 "$TEMP_ROOT/data-dir.conf" "$SYSTEM_UNIT_DIR/$DATA_DIR_DROPIN"
+    sudo install -m 0644 "$TEMP_ROOT/data-dir.conf" "$SYSTEM_UNIT_DIR/spotify-display.service.d/data-dir.conf"
 fi
+for name in DATA_DIR DISPLAY_BACKEND DISPLAY_PORT ENABLE_GPIO_BUTTONS TOUCH_ROTATION; do
+    printf '%s=%s\n' "$name" "${!name}"
+done > "$TEMP_ROOT/install.env"
+sudo install -d -m 0755 "$(dirname "$SETTINGS_FILE")"
+sudo install -m 0644 "$TEMP_ROOT/install.env" "$SETTINGS_FILE"
 if [ "$STAGED_INSTALL" = "0" ]; then
     sudo systemd-tmpfiles --create "$TMPFILES_DIR/spotify-display.conf"
     sudo systemctl daemon-reload

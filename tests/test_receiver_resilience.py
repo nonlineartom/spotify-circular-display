@@ -39,6 +39,7 @@ def receiver(monkeypatch):
         return FakeResponse(payload=box["reply"])
 
     monkeypatch.setattr(server._http, "get", get)
+    monkeypatch.setattr(server, "queue_track_enrichment", lambda _track_id: None)
     monkeypatch.setattr(server.time, "monotonic", lambda: box["now"])
     monkeypatch.setattr(server, "_read_legacy_state_file", lambda: (None, "/run/state", "state_file_missing"))
     return box
@@ -351,6 +352,26 @@ def test_only_passing_faults_mark_deeper_cuts_as_failed(client, receiver, monkey
     monkeypatch.setattr(server._http, "get", lambda *_a, **_k: FakeResponse(status_code=status))
     result = server.deeper_cut_items("alice-account")
     assert result == [] and isinstance(result, server._FailedFetch) is failed
+
+
+@pytest.mark.parametrize("status,failed", [(None, True), (503, True), (401, False)])
+def test_unreachable_sign_in_keeps_the_last_deeper_cuts(client, receiver, monkeypatch, status, failed):
+    _web, config_path = client
+    add_profile(config_path, "alice-account", "alice")
+    play(receiver, "alice", "one")
+    config = json.loads(config_path.read_text())
+    config_path.write_text(json.dumps({**config, "client_id": "id", "client_secret": "secret"}))
+    monkeypatch.setattr(server, "_client_token", None)
+    monkeypatch.setattr(server, "_client_token_retry_at", 0.0)
+
+    def post(*_args, **_kwargs):
+        if status is None:
+            raise server.requests.ConnectionError("offline")
+        return FakeResponse(status_code=status)
+
+    monkeypatch.setattr(server._http, "post", post)
+    for _ in range(2):  # the second answer comes from the retry back-off
+        assert isinstance(server.deeper_cut_items("alice-account"), server._FailedFetch) is failed
 
 
 # ── Phone pages and owner sign-in ────────────────────────────

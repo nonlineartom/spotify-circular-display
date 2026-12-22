@@ -23,10 +23,16 @@ directory has passed acceptance, a routine fast-forward of that same checkout
 
 ```bash
 cd <live release directory>
-git fetch origin && git reset --hard origin/<deployed-branch>
+git status --short          # local edits, such as a changed audio device
+git fetch origin && git merge --ff-only origin/<deployed-branch>
 sudo systemctl restart spotify-display
 XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user restart spotify-kiosk
 ```
+
+Do not use `git reset --hard`: `go-librespot/config.yml` is tracked, so it would
+silently discard this Pi's audio device and receiver name. If the merge refuses
+because of a local edit, copy that file aside, `git checkout` it, merge, and then
+re-apply the edit.
 
 Restart both every time: Jinja caches templates inside the Flask process and
 Chromium caches the page. When the update also touches `services/*`,
@@ -268,15 +274,24 @@ the live ones:
 | `system/` | `/etc/systemd/system/` |
 | `tmpfiles.d/` | `/etc/tmpfiles.d/` |
 | `user/` | `~/.config/systemd/user/` |
+| `install.env` | `/etc/spotify-display/` |
 
 A crash, watchdog restart or reboot before cutover therefore still starts the
 known-good receiver, server and kiosk. The udev rules (panel access and
 `TOUCH_ROTATION`) and OS packages are the exception: they apply immediately.
 
 `DATA_DIR` keeps `vinyls.json` and `idle_playlists.json` outside the release, so
-later upgrades need no copying. It is recorded in the drop-in
-`spotify-display.service.d/data-dir.conf`, which later runs read back. Leave it
-out to keep both files in the release directory.
+later upgrades need no copying. Leave it out to keep both files in the release
+directory.
+
+`DATA_DIR`, `DISPLAY_BACKEND`, `DISPLAY_PORT`, `ENABLE_GPIO_BUTTONS` and
+`TOUCH_ROTATION` are remembered in `/etc/spotify-display/install.env`, so later
+runs only need the option being changed; setup prints any that change. An
+installation from before that file existed must repeat its options once.
+
+The Python environment is built beside the live one and switched in only when
+complete. `venv` is a link into `.venv/`, where the previous environment also
+stays until the next rebuild.
 
 ```bash
 cd "$NEW_RELEASE"
@@ -440,6 +455,7 @@ sudo install -m 0755 "$STAGE/bin/go-librespot" /usr/local/bin/go-librespot
 sudo cp -a "$STAGE/system/." /etc/systemd/system/
 sudo cp -a "$STAGE/tmpfiles.d/." /etc/tmpfiles.d/
 sudo systemd-tmpfiles --create /etc/tmpfiles.d/spotify-display.conf
+sudo install -D -m 0644 "$STAGE/install.env" /etc/spotify-display/install.env
 mkdir -p "$HOME/.config/systemd/user"
 cp -a "$STAGE/user/." "$HOME/.config/systemd/user/"
 
@@ -490,8 +506,9 @@ sudo ./scripts/verify-lan-https.sh --settings deploy/lan-https.json
 
 Activation disables only nginx's stock `default` site and refuses to coexist
 with another enabled nginx listener. It installs a systemd drop-in that binds
-Waitress to `127.0.0.1`, verifies nginx before reload, and restores prior files
-if startup fails. The verifier requires the DNS answer to contain the configured
+Waitress to `127.0.0.1` and another that lets nginx retry when the Pi boots
+before the router has given it its address. It verifies nginx before reload and
+restores prior files if startup fails. The verifier requires the DNS answer to contain the configured
 RFC1918 address, validates the certificate without `--insecure`, confirms exact
 socket binds, exercises all allowed assets, and proves `/`, `/api/`, other
 static files and malformed pairing paths return 404.
@@ -551,7 +568,8 @@ sudo systemctl disable --now nginx
 sudo rm -f \
   /etc/nginx/sites-enabled/spotify-display-lan-https.conf \
   /etc/nginx/sites-available/spotify-display-lan-https.conf \
-  /etc/systemd/system/spotify-display.service.d/lan-https-loopback.conf
+  /etc/systemd/system/spotify-display.service.d/lan-https-loopback.conf \
+  /etc/systemd/system/nginx.service.d/spotify-display.conf
 sudo systemctl daemon-reload
 ```
 

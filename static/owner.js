@@ -598,7 +598,17 @@
   }
   async function saveLighting(event) {
     event.preventDefault();
-    if (lightingBusy || !lightingDirty || !$("lighting-form").reportValidity()) return;
+    if (lightingBusy || !lightingDirty) return;
+    // A browser can't point at a field inside a closed section, so open it.
+    const invalid = $("lighting-form").querySelector("input:invalid");
+    if (invalid) {
+      const details = invalid.closest("details");
+      if (details) details.open = true;
+      const label = invalid.labels && invalid.labels[0];
+      message("lighting-error", `${label ? label.textContent.trim() + ": " : ""}${invalid.validationMessage}`);
+      invalid.focus();
+      return;
+    }
     const devices = collectDevices();
     const enabled = $("lighting-enabled").checked;
     if (new Set(devices.map(device => device.host.toLowerCase())).size !== devices.length) return message("lighting-error", "Each light needs its own IP address or hostname. Remove the duplicate before saving.");

@@ -120,10 +120,48 @@ _http_adapter = HTTPAdapter(pool_connections=8, pool_maxsize=16)
 _http.mount("http://", _http_adapter)
 _http.mount("https://", _http_adapter)
 
+
+class _SpotifyAdapter(HTTPAdapter):
+    """Stop asking Spotify for more until a 429's Retry-After has passed.
+
+    Refused reads get a local 429, which every caller already treats as a
+    failed fetch and answers from its last-good data.
+    """
+
+    def send(self, request, **kwargs):
+        # Hashed so tokens are not kept; app and user tokens back off apart.
+        key = hashlib.sha256(str(request.headers.get("Authorization")).encode()).hexdigest()
+        if request.method == "GET" and _spotify_blocked.get(key):
+            response = requests.Response()
+            response.status_code = 429
+            response.request, response.url = request, request.url
+            response._content, response._content_consumed = b"", True
+            return response
+        response = super().send(request, **kwargs)
+        if response.status_code == 429:
+            try:
+                wait = int(response.headers.get("Retry-After", ""))
+            except ValueError:
+                wait = 30
+            _spotify_blocked.set(key, True, ttl=max(1, min(wait, 15 * 60)))
+        return response
+
+
+_http.mount(f"{SPOTIFY_API_BASE}/", _SpotifyAdapter(pool_connections=1, pool_maxsize=16))
+
+# LAN probes touch hundreds of hosts; sharing _http would evict its kept-alive
+# receiver and Spotify connections.
+_wled_http = requests.Session()
+_wled_http.trust_env = False
+_wled_http.mount("http://", HTTPAdapter(pool_connections=1, pool_maxsize=1))
+
 # ── In-memory caches ────────────────────────────────────────
 
 _client_token = None
 _client_token_expiry = 0
+CLIENT_TOKEN_RETRY_SECONDS = 30
+_client_token_retry_at = 0.0  # time.monotonic(); failures back off until then
+_client_token_unreachable = False  # the last failure was an outage, not a refusal
 # Per-account access tokens. The three scalar names remain diagnostic mirrors
 # for older local tooling; authorization decisions never read them.
 _user_tokens = {}
@@ -198,6 +236,7 @@ class BoundedTTLCache:
             return len(self._items)
 
 
+_spotify_blocked = BoundedTTLCache(64, 60)
 _track_cache = BoundedTTLCache(2048, 12 * 60 * 60)
 _playlist_cache = {"loaded_at": 0, "items": []}
 _album_cache = BoundedTTLCache(1024, 12 * 60 * 60)
@@ -232,6 +271,10 @@ _album_detail_slots = threading.BoundedSemaphore(4)
 ALBUM_DETAIL_TIMEOUT_SECONDS = 8
 ALBUM_DETAIL_METADATA_GRACE_SECONDS = 1
 _library_queue_lock = threading.Lock()
+# Held while Browse sends a command, and by the owner's disconnect, so a
+# forgotten account cannot start music. Status reads never take it. Take it
+# before the crate, identity and token locks, never while holding one.
+_receiver_command_lock = threading.RLock()
 LIBRARY_QUEUE_BUDGET_SECONDS = 20
 _enrich_inflight = set()
 _enrich_last_attempt = BoundedTTLCache(2048, 10 * 60)
@@ -514,10 +557,20 @@ def update_config(mutator):
         config, status = _read_config_file()
         if not status["writable"]:
             raise ConfigWriteRefused(status["state"])
+        stored = copy.deepcopy(config)
         config = _normalize_config(config)
         result = mutator(config)
-        _atomic_write_json(CONFIG_FILE, config, mode=0o600)
+        if config != stored or status["state"] != "valid":
+            _atomic_write_json(CONFIG_FILE, config, mode=0o600)
         return result
+
+
+def _same_secret(supplied, expected):
+    """Constant-time comparison that also accepts non-ASCII text."""
+    return hmac.compare_digest(
+        str(supplied).encode("utf-8", "surrogatepass"),
+        str(expected).encode("utf-8", "surrogatepass"),
+    )
 
 
 def _profile_store(config=None):
@@ -533,12 +586,14 @@ def _profile_by_id(account_id, config=None):
     return dict(profile) if profile else None
 
 
-def _oauth_scopes(config=None):
+def _oauth_scopes(config=None, profile_kind="household"):
     config = load_config() if config is None else config
     scopes = list(LIBRARY_SCOPES)
     handover = config.get("spotify_handover")
+    # Handover only ever moves the household account's own playback.
     if bool(config.get("allow_web_api_control_fallback", False)) or (
-        isinstance(handover, dict) and handover.get("account_id")
+        profile_kind == "household"
+        and isinstance(handover, dict) and handover.get("account_id")
     ):
         scopes.extend(PLAYBACK_SCOPES)
     return scopes
@@ -710,8 +765,33 @@ _configure_session_secret()
 _configure_cookie_security()
 
 
+HOUSE_COVER_BUDGET_SECONDS = 5
+
+
+def _oembed_image(uri):
+    """Cover from Spotify's public embed data, which needs no API access.
+
+    Covers installs without app credentials, and Spotify's own playlists,
+    which newer apps may not read through the Web API.
+    """
+    match = re.fullmatch(r"spotify:(playlist|album|artist|track):([A-Za-z0-9]{1,64})", uri)
+    if not match:
+        return ""
+    resp = _http.get(
+        "https://open.spotify.com/oembed",
+        params={"url": f"https://open.spotify.com/{match.group(1)}/{match.group(2)}"},
+        timeout=4,
+    )
+    data = resp.json() if resp.status_code == 200 else {}
+    url = data.get("thumbnail_url") if isinstance(data, dict) else None
+    parsed = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+    if parsed and parsed.scheme == "https" and (parsed.hostname or "").endswith((".scdn.co", ".spotifycdn.com")):
+        return url
+    return ""
+
+
 def resolve_uri_image(uri):
-    """Best-effort cover art for a spotify:{type}:{id} URI via client credentials.
+    """Best-effort cover art for a spotify:{type}:{id} URI.
 
     Lets idle_playlists.json entries omit the manual "image" field — the kiosk
     shelf still gets real sleeves. Successes cache for 24 hours; failures back
@@ -734,27 +814,29 @@ def resolve_uri_image(uri):
     if not endpoint:
         return ""
 
-    token = get_client_token()
-    if not token:
-        return ""
-
     try:
-        resp = _http.get(
-            f"{SPOTIFY_API_BASE}{endpoint}",
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=5,
-        )
-        if resp.status_code != 200:
+        url = ""
+        token = get_client_token()
+        if token:
+            resp = _http.get(
+                f"{SPOTIFY_API_BASE}{endpoint}",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=5,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                images = data.get("images") or (data.get("album") or {}).get("images") or []
+                url = images[0].get("url", "") if images else ""
+        url = url or _oembed_image(uri)
+        if url:
+            _uri_image_cache[uri] = url
+        else:
             _uri_image_failed[uri] = time.time()
-            return ""
-        data = resp.json()
-        images = data.get("images") or (data.get("album") or {}).get("images") or []
-        url = images[0].get("url", "") if images else ""
-        _uri_image_cache[uri] = url
         return url
     except Exception as e:
         print(f"Cover art resolve failed for {uri}: {e}")
-        _uri_image_failed[uri] = time.time()
+        # Usually no network yet, so look again soon after it returns.
+        _uri_image_failed.set(uri, time.time(), ttl=60)
         return ""
 
 
@@ -781,6 +863,9 @@ def load_idle_playlists():
         raw_playlists = []
 
     playlists = []
+    # The pairing link waits for this list, so covers get a shared time limit.
+    # Any left out are looked up on a later load.
+    cover_deadline = time.monotonic() + HOUSE_COVER_BUDGET_SECONDS
     for idx, item in enumerate(raw_playlists):
         if not isinstance(item, dict):
             continue
@@ -795,7 +880,7 @@ def load_idle_playlists():
             "title": item.get("title") if isinstance(item.get("title"), str) else "Playlist",
             "subtitle": item.get("subtitle") if isinstance(item.get("subtitle"), str) else "House pick",
             "uri": uri,
-            "image": image or resolve_uri_image(uri),
+            "image": image or (resolve_uri_image(uri) if time.monotonic() < cover_deadline else ""),
             "accent": item.get("accent") if isinstance(item.get("accent"), str) else "#ffffff",
         })
 
@@ -809,11 +894,14 @@ def get_client_token():
     This does NOT require a user to log in — only the app's
     client_id and client_secret are needed.
     """
-    global _client_token, _client_token_expiry
+    global _client_token, _client_token_expiry, _client_token_retry_at, _client_token_unreachable
 
     with _client_token_lock:
         if _client_token and _client_token_expiry > time.time() + 60:
             return _client_token
+        if time.monotonic() < _client_token_retry_at:
+            return None
+        _client_token_unreachable = False
 
         config = load_config()
         client_id = config.get("client_id", "")
@@ -827,6 +915,7 @@ def get_client_token():
             }, auth=(client_id, client_secret), timeout=5)
             if resp.status_code != 200:
                 print(f"Client credentials error: {resp.status_code}")
+                _client_token_unreachable = resp.status_code == 429 or resp.status_code >= 500
                 return None
             data = resp.json()
             if not isinstance(data, dict):
@@ -839,7 +928,12 @@ def get_client_token():
             return _client_token
         except (requests.RequestException, KeyError, TypeError, ValueError) as e:
             print(f"Client credentials request failed: {e}")
+            _client_token_unreachable = isinstance(e, requests.RequestException)
             return None
+        finally:
+            # Callers queued on this lock must not each repeat a slow failure.
+            # A good token is checked first, so this only delays failed ones.
+            _client_token_retry_at = time.monotonic() + CLIENT_TOKEN_RETRY_SECONDS
 
 
 def lookup_track(track_id):
@@ -865,6 +959,8 @@ def lookup_track(track_id):
         )
         if resp.status_code != 200:
             print(f"Track lookup error for {track_id}: {resp.status_code}")
+            if resp.status_code in (400, 404):
+                _track_cache.set(track_id, {}, ttl=6 * 60 * 60)
             return None
 
         data = resp.json()
@@ -990,8 +1086,8 @@ def lookup_album_tracks(album_id):
     """Full tracklist for an album via client credentials (no user login).
 
     Returns a list of {number, disc, name, duration_ms, uri}, ordered as on the
-    record. Successful results use a bounded 12-hour cache; transient failures
-    return [] without caching so a later request can retry.
+    record. Successful results use a bounded 12-hour cache; a failed lookup
+    returns None without caching, so it is never mistaken for an empty record.
     """
     if not album_id:
         return []
@@ -1000,7 +1096,7 @@ def lookup_album_tracks(album_id):
 
     token = get_client_token()
     if not token:
-        return []
+        return None
 
     tracks = []
     url = f"{SPOTIFY_API_BASE}/albums/{album_id}/tracks"
@@ -1018,10 +1114,10 @@ def lookup_album_tracks(album_id):
             )
             if resp.status_code != 200:
                 print(f"Album tracks error for {album_id}: {resp.status_code}")
-                return []
+                return None
             data = resp.json()
             if not isinstance(data, dict) or not isinstance(data.get("items"), list):
-                return []
+                return None
             page_items = data["items"]
             for t in page_items:
                 if not isinstance(t, dict):
@@ -1042,7 +1138,7 @@ def lookup_album_tracks(album_id):
             offset += len(page_items)
     except (requests.RequestException, TypeError, ValueError) as e:
         print(f"Album tracks fetch failed for {album_id}: {e}")
-        return []
+        return None
 
     _album_tracks_cache[album_id] = tracks
     return tracks
@@ -1313,7 +1409,7 @@ def fetch_artist_albums(artist_id, fallback_artist_name=""):
 
     token = get_client_token()
     if not token:
-        return []
+        return _FailedFetch() if _client_token_unreachable else []
 
     try:
         resp = _http.get(
@@ -1494,8 +1590,9 @@ def _build_crate_payload(account_id=None, profile_epoch=None):
     threads = [threading.Thread(target=grab, args=(key, fn)) for key, fn in sources]
     for t in threads:
         t.start()
+    deadline = time.monotonic() + 12
     for t in threads:
-        t.join(timeout=12)
+        t.join(timeout=max(0, deadline - time.monotonic()))
 
     # A source still running at the deadline has no result, so it failed too.
     failed_sources = [
@@ -1690,7 +1787,8 @@ def attach_album_extras(state):
     """
     item = state.get("item") or {}
     track_id = item.get("id")
-    if not track_id:
+    # Podcast episodes and local files are not in the track catalogue.
+    if not track_id or not str(item.get("uri") or "spotify:track:").startswith("spotify:track:"):
         return
 
     cached = _track_cache.get(track_id)
@@ -3329,7 +3427,7 @@ def _is_owner_request():
     authorization = request.headers.get("Authorization", "")
     if authorization.lower().startswith("bearer "):
         supplied = authorization[7:].strip()
-    return bool(supplied) and hmac.compare_digest(str(supplied), str(expected))
+    return bool(supplied) and _same_secret(supplied, expected)
 
 
 def _browser_would_drop_session_cookie():
@@ -3407,8 +3505,8 @@ def _new_pairing_url(reuse=False, expected_epoch=None, profile_kind="household")
             raise ReceiverIdentityError(
                 "Play on Pi Display before linking a Spotify library profile"
             )
-        if expected_epoch is not None and not hmac.compare_digest(
-            str(expected_epoch), str(context["profile_epoch"])
+        if expected_epoch is not None and not _same_secret(
+            expected_epoch, context["profile_epoch"]
         ):
             raise ReceiverIdentityError(
                 "Spotify receiver changed; refresh before creating a pairing link",
@@ -3513,6 +3611,13 @@ def secure_request_boundary():
     # workers lazily on the first real request. Tests explicitly skip this.
     if not app.testing and os.environ.get("SPOTIFY_DISPLAY_DISABLE_BACKGROUND") != "1":
         _start_background_services()
+
+    if request.method == "HEAD" and (
+        request.path in ("/join", "/login", "/callback") or request.path.startswith("/pair/")
+    ):
+        # Link previews and scanners probe with HEAD; Flask would run the GET
+        # handler and spend a one-use link before the phone opens it.
+        return Response(status=405, headers={"Allow": "GET"})
 
     if request.method == "GET" and request.path == "/api/lyrics":
         if not _rate_limit(10, 60):
@@ -3787,7 +3892,7 @@ def login():
         profile_kind = "household"
     # Playback normally stays inside the loopback receiver; Web API playback
     # authority is requested only when its legacy fallback is explicitly on.
-    requested_scopes = _oauth_scopes(config)
+    requested_scopes = _oauth_scopes(config, profile_kind)
     scope = " ".join(requested_scopes)
     public_base = get_oauth_public_base_url(config)
     if not _request_uses_public_origin(public_base):
@@ -3850,7 +3955,7 @@ def callback():
         flow_age = time.time() - float(flow.get("created_at") or 0)
     except (TypeError, ValueError):
         flow_age = float("inf")
-    if flow_age < 0 or flow_age > 10 * 60 or not hmac.compare_digest(supplied_state, expected_state):
+    if flow_age < 0 or flow_age > 10 * 60 or not _same_secret(supplied_state, expected_state):
         return jsonify({"error": "Invalid or expired OAuth state"}), 400
 
     paired = bool(flow.get("paired", flow.get("guest")))
@@ -3938,7 +4043,7 @@ def callback():
                 "authorized_at": authorized_at,
                 "reauthorize_at": reauthorize_at,
                 "scopes": _granted_scopes(
-                    data.get("scope"), flow.get("requested_scopes") or _oauth_scopes(config)
+                    data.get("scope"), flow.get("requested_scopes") or _oauth_scopes(config, profile_kind)
                 ),
                 "receiver_aliases": [receiver_alias],
             }
@@ -3990,7 +4095,7 @@ def callback():
             elif current["active"] and current["alias"] == receiver_alias:
                 _bump_receiver_epoch(current["epoch"])
 
-        return redirect("/connect?auth=ok")
+        return redirect("/connect?auth=ok" + ("&kind=guest" if guest else ""))
     except (requests.RequestException, KeyError, ValueError) as e:
         print(f"OAuth callback failed: {e}")
         return jsonify({"error": "OAuth token exchange failed"}), 502
@@ -4014,7 +4119,7 @@ def owner_login():
                      "sign-in cookies. Open Settings on the display's own screen instead.",
             "code": "https_required",
         }), 409
-    if not supplied or not hmac.compare_digest(str(supplied), str(expected)):
+    if not supplied or not _same_secret(supplied, expected):
         return jsonify({"error": "Invalid owner token"}), 401
     session.pop("owner", None)  # legacy boolean sessions are intentionally revoked
     session["owner_token_binding"] = _owner_session_binding(str(expected))
@@ -4100,7 +4205,8 @@ def auth_disconnect():
     account_id = data.get("account_id") if data else None
     if account_id is not None and normalize_identifier(account_id) is None:
         return jsonify({"error": "Invalid account_id"}), 400
-    _disconnect_user_account(account_id=account_id)
+    with _receiver_command_lock:
+        _disconnect_user_account(account_id=account_id)
     session.pop("spotify_oauth", None)
     session.pop("oauth_pairing", None)
     return "", 204
@@ -4274,8 +4380,11 @@ def transfer_playback_to_display():
         # Acceptance is asynchronous. Confirm the actual destination before
         # telling the voice assistant it worked; do not restart a playlist.
         for _ in range(8):
-            current = _http.get(f"{SPOTIFY_API_BASE}/me/player", headers=headers, timeout=3)
-            playback = current.json() if current.status_code == 200 else {}
+            try:
+                current = _http.get(f"{SPOTIFY_API_BASE}/me/player", headers=headers, timeout=3)
+                playback = current.json() if current.status_code == 200 else {}
+            except (requests.RequestException, ValueError):
+                playback = {}  # one dropped check says nothing about the music
             if (playback.get("device") or {}).get("id") == device_id and playback.get("is_playing"):
                 return jsonify(status="ok", action="transfer", device=status.get("device_name", "Pi Display"))
             time.sleep(0.5)
@@ -4424,7 +4533,9 @@ def control_seek():
         if _command_may_have_run(e):
             return _command_response(COMMAND_UNCONFIRMED, position_ms=position_ms)
         return jsonify({"error": f"Local player API unavailable: {e}"}), 503
-    if resp.status_code in (200, 204):
+    if resp.status_code == 204:
+        return jsonify({"error": "No active local player session"}), 503
+    if resp.status_code == 200:
         return jsonify({"status": "ok", "position_ms": position_ms})
     return jsonify({"error": f"Local player API error: {resp.status_code}"}), 502
 
@@ -4463,7 +4574,9 @@ def control_volume():
         if _command_may_have_run(e):
             return _command_response(COMMAND_UNCONFIRMED, percent=percent)
         return jsonify({"error": f"Local player API unavailable: {e}"}), 503
-    if resp.status_code in (200, 204):
+    if resp.status_code == 204:
+        return jsonify({"error": "No active local player session"}), 503
+    if resp.status_code == 200:
         return jsonify({"status": "ok", "percent": percent})
     return jsonify({"error": f"Local player API error: {resp.status_code}"}), 502
 
@@ -4614,8 +4727,8 @@ def _crate_item(payload, uri):
 def _library_request_context(supplied_epoch):
     # Reject an old browser selection before any token or metadata work.
     context = _receiver_context()
-    if not isinstance(supplied_epoch, str) or not hmac.compare_digest(
-        supplied_epoch, str(context["profile_epoch"])
+    if not isinstance(supplied_epoch, str) or not _same_secret(
+        supplied_epoch, context["profile_epoch"]
     ):
         return None
     return context
@@ -4809,13 +4922,13 @@ def library_play():
             return jsonify({"error": "Track list is unavailable. Try playing the whole album."}), 503
         if track_uri not in {track["uri"] for track in tracks}:
             return jsonify({"error": "Track is not on the selected album"}), 400
-    # Serialize the short local receiver request against account disconnect or
-    # replacement, so old account details cannot start playback afterward.
-    with _crate_build_lock, _receiver_identity_lock:
-        changed = _library_account_changed(generation)
-        if changed:
-            return changed
-        return _local_play_response(uri, track_uri)
+    # Serialize the short local receiver request against account disconnect, so
+    # old account details cannot start playback afterward. A slow receiver must
+    # not hold up status reads, so their locks cover only the check.
+    with _receiver_command_lock:
+        with _crate_build_lock, _receiver_identity_lock:
+            changed = _library_account_changed(generation)
+        return changed or _local_play_response(uri, track_uri)
 
 
 @app.route("/api/library/queue", methods=["POST"])
@@ -4862,8 +4975,9 @@ def library_queue():
             _prune_expired_profiles()
             # Handoffs/disconnects can proceed between tracks; they stop the
             # next append before it can affect a different listener's queue.
-            with _crate_build_lock, _receiver_identity_lock:
-                changed = _library_account_changed(generation)
+            with _receiver_command_lock:
+                with _crate_build_lock, _receiver_identity_lock:
+                    changed = _library_account_changed(generation)
                 if changed:
                     return changed
                 ok, message = _queue_uri_local(track["uri"])
@@ -4893,23 +5007,23 @@ def idle_play():
         return jsonify({"error": "uri must be a string"}), 400
     supplied_epoch = data.get("profile_epoch")
     context = _maybe_migrate_legacy_profile(_receiver_context())
-    if not isinstance(supplied_epoch, str) or not hmac.compare_digest(
-        supplied_epoch, str(context["profile_epoch"])
+    if not isinstance(supplied_epoch, str) or not _same_secret(
+        supplied_epoch, context["profile_epoch"]
     ):
         return _profile_changed_response(context)
     owner = _is_owner_request()
     if owner:
-        with _crate_build_lock, _receiver_identity_lock:
-            cache = _crate_caches.get(context["cache_key"])
-            generation = {"context": context, "value": _crate_generation(context), "cache": cache}
-            cached_item = _crate_item(cache["payload"], uri) if cache else None
-            if cache and time.time() - cache["built_at"] < 120 and cached_item:
-                if cached_item.get("playable") is False:
+        with _receiver_command_lock:
+            with _crate_build_lock, _receiver_identity_lock:
+                cache = _crate_caches.get(context["cache_key"])
+                generation = {"context": context, "value": _crate_generation(context), "cache": cache}
+                cached_item = _crate_item(cache["payload"], uri) if cache else None
+                fresh = bool(cache and time.time() - cache["built_at"] < 120 and cached_item)
+                if fresh and cached_item.get("playable") is False:
                     return jsonify({"error": cached_item.get("availability_note", "This album is unavailable on Spotify.")}), 409
-                changed = _library_account_changed(generation)
-                if changed:
-                    return changed
-                return _local_play_response(uri)
+                changed = _library_account_changed(generation) if fresh else None
+            if fresh:
+                return changed or _local_play_response(uri)
     allowed = {
         item["uri"] for item in idle_launcher_payload(
             include_private=owner and context["profile_state"] == "linked",
@@ -4936,6 +5050,10 @@ def idle_play():
     return jsonify({"error": msg}), status
 
 
+def _tracks_unavailable():
+    return jsonify({"error": "Track list is unavailable right now. Try again in a moment."}), 503
+
+
 @app.route("/api/album/tracks")
 def album_tracks():
     """Tracklist for an album — defaults to whatever is playing now.
@@ -4956,6 +5074,8 @@ def album_tracks():
             return jsonify({"error": "Album is not currently playing"}), 409
 
     tracks = lookup_album_tracks(album_id)
+    if tracks is None:
+        return _tracks_unavailable()
     return jsonify({"album_id": album_id, "tracks": tracks})
 
 
@@ -4978,6 +5098,8 @@ def album_play_track():
         return jsonify({"error": "Nothing is playing"}), 409
 
     tracks = lookup_album_tracks(album_id)
+    if tracks is None:
+        return _tracks_unavailable()
     if track_uri not in {t["uri"] for t in tracks}:
         return jsonify({"error": "Track is not on the current album"}), 400
 
@@ -5054,9 +5176,10 @@ def artist_play():
     _aid, _aname, shelf = artist_shelf_albums()
     if uri not in {a["uri"] for a in shelf}:
         return jsonify({"error": "Album is not on the artist shelf"}), 400
-    if skip_to and skip_to not in {
-        t["uri"] for t in lookup_album_tracks(uri.rsplit(":", 1)[-1])
-    }:
+    tracks = lookup_album_tracks(uri.rsplit(":", 1)[-1]) if skip_to else []
+    if tracks is None:
+        return _tracks_unavailable()
+    if skip_to and skip_to not in {t["uri"] for t in tracks}:
         return jsonify({"error": "Track is not on that album"}), 400
     ok, msg = play_uri_local(uri, skip_to_uri=skip_to)
     if ok:
@@ -5101,30 +5224,48 @@ def control_queue():
         _aid, _aname, shelf = artist_shelf_albums()
         if uri not in {a["uri"] for a in shelf}:
             return jsonify({"error": "Album is not on the artist shelf"}), 400
-        tracks = [t["uri"] for t in lookup_album_tracks(uri.rsplit(":", 1)[-1])]
+        found = lookup_album_tracks(uri.rsplit(":", 1)[-1])
+        if found is None:
+            return _tracks_unavailable()
+        tracks = [t["uri"] for t in found]
         if not tracks:
             return jsonify({"error": "No tracks are available for this album"}), 502
     elif uri.startswith("spotify:track:"):
         album_id = current_album_id()
-        if not album_id or uri not in {t["uri"] for t in lookup_album_tracks(album_id)}:
+        found = lookup_album_tracks(album_id) if album_id else []
+        if found is None:
+            return _tracks_unavailable()
+        if uri not in {t["uri"] for t in found}:
             return jsonify({"error": "Track is not on the current album"}), 400
         tracks = [uri]
     else:
         return jsonify({"error": "Invalid Spotify URI"}), 400
 
+    # Shared with Explore's album queue so two records never interleave.
+    if not _library_queue_lock.acquire(blocking=False):
+        return jsonify({"error": "Another album is being queued. Please wait."}), 409
     queued = 0
     failure = None
-    for track_uri in tracks:
-        ok, msg = _queue_uri_local(track_uri)
-        if not ok:
-            failure = msg  # partial stack: report what landed
-            break
-        queued += 1
+    try:
+        deadline = time.monotonic() + LIBRARY_QUEUE_BUDGET_SECONDS
+        for track_uri in tracks:
+            if time.monotonic() >= deadline:
+                failure = "Queueing took too long. Check the queue in Spotify before adding this again."
+                break
+            ok, msg = _queue_uri_local(track_uri)
+            if not ok:
+                failure = msg  # partial stack: report what landed
+                break
+            queued += 1
+    finally:
+        _library_queue_lock.release()
     if failure == QUEUE_UNCONFIRMED:
         return _command_response(COMMAND_UNCONFIRMED, queued=queued, of=len(tracks), message=failure)
     if queued == 0:
         status = 503 if failure and "unavailable" in failure.lower() else 502
         return jsonify({"error": failure or "Nothing was queued"}), status
+    if failure:
+        return jsonify({"status": "partial", "queued": queued, "of": len(tracks), "message": failure})
     return jsonify({"status": "ok", "queued": queued, "of": len(tracks)})
 
 
@@ -5312,6 +5453,8 @@ def _wled_active_devices():
 WLED_SCAN_INTERVAL_SECONDS = 30
 WLED_SCAN_DEMAND_SECONDS = 10
 WLED_PROBE_TIMEOUT = 0.4
+WLED_PROBE_TOTAL_SECONDS = 1.5
+MAX_WLED_INFO_BYTES = 64 * 1024
 WLED_PROBE_CONCURRENCY = 32
 WLED_SCAN_BATCH_SIZE = 512
 
@@ -5331,15 +5474,24 @@ def _is_wled_info(info):
 
 
 def _probe_wled(host):
+    # The timeout applies per read, so an endless stream needs its own limits
+    # or one odd device would hold up discovery for good.
+    deadline = time.monotonic() + WLED_PROBE_TOTAL_SECONDS
+    body = bytearray()
     try:
-        resp = _http.get(f"http://{host}/json/info", timeout=WLED_PROBE_TIMEOUT)
-    except requests.RequestException:
-        return None
-    if resp.status_code != 200:
-        return None
-    try:
-        info = resp.json()
-    except ValueError:
+        with _wled_http.get(
+            f"http://{host}/json/info", timeout=WLED_PROBE_TIMEOUT,
+            headers={"Connection": "close"}, stream=True, allow_redirects=False,
+        ) as resp:
+            if resp.status_code != 200:
+                return None
+            # Larger chunks would wait to fill, past the deadline.
+            for byte in resp.iter_content(1):
+                body += byte
+                if len(body) > MAX_WLED_INFO_BYTES or time.monotonic() > deadline:
+                    return None
+        info = json.loads(body)
+    except (requests.RequestException, ValueError):
         return None
     if not _is_wled_info(info):
         return None
@@ -5543,8 +5695,14 @@ def _start_wled_lan_scanner():
 @app.route("/api/wled/discovered")
 @owner_required
 def wled_discovered():
-    """Return WLED devices currently visible on the LAN."""
-    _request_wled_scan()
+    """Return WLED devices currently visible on the LAN.
+
+    ``?routine=1`` marks a background check rather than someone looking for
+    lights; it does not sweep the network once lights are set up.
+    """
+    routine = request.args.get("routine") == "1"
+    if not routine or not _wled_config_devices(load_config().get("wled") or {}):
+        _request_wled_scan()
     return jsonify({"devices": _wled_active_devices()})
 
 
@@ -5845,6 +6003,42 @@ def diagnostics():
     })
 
 
+def _lyrics_retry(status, seconds):
+    """Not an answer about the song: the page should ask again."""
+    response = jsonify({"syncedLyrics": "", "plainLyrics": "", "status": status, "retry_after": seconds})
+    response.status_code = 503
+    response.headers["Retry-After"] = str(seconds)
+    return response
+
+
+def _search_lyrics(track_name, artist_names, duration):
+    """Looser LRCLIB lookup for editions its exact match does not list.
+
+    Only the same title and artist at nearly the same length is accepted;
+    another version's timings would scroll out of step.
+    """
+    if not duration:
+        return None
+    resp = _http.get("https://lrclib.net/api/search", params={
+        "track_name": track_name, "artist_name": artist_names[0],
+    }, headers={"User-Agent": "SpotifyPiDisplay/2.0"}, timeout=3.5)
+    if resp.status_code != 200:
+        raise requests.RequestException(f"LRCLIB search returned {resp.status_code}")
+    results = resp.json()
+    for entry in results if isinstance(results, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("syncedLyrics"), str):
+            continue
+        length = entry.get("duration")
+        if (
+            entry["syncedLyrics"]
+            and isinstance(length, (int, float)) and abs(length - duration) <= 2
+            and str(entry.get("trackName") or "").strip().casefold() == track_name.casefold()
+            and artist_names[0].casefold() in str(entry.get("artistName") or "").casefold()
+        ):
+            return entry
+    return None
+
+
 @app.route("/api/lyrics")
 def lyrics():
     """Fetch/cache LRCLIB lyrics, scoped to the record currently displayed."""
@@ -5885,21 +6079,11 @@ def lyrics():
     global _lyrics_breaker_until
     with _lyrics_lock:
         if time.time() < _lyrics_breaker_until:
-            return jsonify({
-                "syncedLyrics": "",
-                "plainLyrics": "",
-                "status": "temporarily_unavailable",
-                "retry_after": max(1, int(_lyrics_breaker_until - time.time())),
-            })
+            return _lyrics_retry(
+                "temporarily_unavailable", max(1, int(_lyrics_breaker_until - time.time()))
+            )
         if cache_key in _lyrics_inflight:
-            response = jsonify({
-                "syncedLyrics": "",
-                "plainLyrics": "",
-                "status": "pending",
-            })
-            response.status_code = 202
-            response.headers["Retry-After"] = "1"
-            return response
+            return _lyrics_retry("pending", 1)
         _lyrics_inflight.add(cache_key)
     try:
         try:
@@ -5909,8 +6093,11 @@ def lyrics():
                 "album_name": album_name,
                 "duration": duration,
             }, headers={"User-Agent": "SpotifyPiDisplay/2.0"}, timeout=3.5)
-            if resp.status_code == 200:
-                data = resp.json()
+            found = None
+            if resp.status_code == 404:
+                found = _search_lyrics(track_name, [a for a in current_artists if a] or [artist_name], duration)
+            if resp.status_code == 200 or found:
+                data = found or resp.json()
                 if not isinstance(data, dict):
                     raise ValueError("LRCLIB returned invalid JSON")
                 payload = {
@@ -5922,7 +6109,7 @@ def lyrics():
                 return jsonify({**payload, "cached": False})
             if resp.status_code in (404, 400):
                 payload = {"syncedLyrics": "", "plainLyrics": "", "status": "not_found"}
-                _lyrics_cache.set(cache_key, payload, ttl=10 * 60)
+                _lyrics_cache.set(cache_key, payload, ttl=6 * 60 * 60)
                 return jsonify({**payload, "cached": False})
             raise requests.RequestException(f"LRCLIB returned {resp.status_code}")
         except (requests.RequestException, ValueError) as e:
@@ -5934,12 +6121,7 @@ def lyrics():
                 _lyrics_failure_times.append(now)
                 if len(_lyrics_failure_times) >= 3:
                     _lyrics_breaker_until = now + 60
-            payload = {
-                "syncedLyrics": "",
-                "plainLyrics": "",
-                "status": "upstream_error",
-            }
-            return jsonify(payload)
+            return _lyrics_retry("upstream_error", 10)
     finally:
         with _lyrics_lock:
             _lyrics_inflight.discard(cache_key)
@@ -6021,7 +6203,8 @@ def _weather_hours(data, now):
 
 def _weather_settings(config=None):
     config = load_config() if config is None else config
-    settings = {**WEATHER_DEFAULT, **(config.get("weather") or {})}
+    settings = dict(config.get("weather") or {})
+    # Name and coordinates describe one place: never mix them with the default.
     if not isinstance(settings.get("latitude"), (int, float)) or not isinstance(settings.get("longitude"), (int, float)):
         settings.update(WEATHER_DEFAULT)
     return settings
@@ -6066,7 +6249,7 @@ def weather_backdrop():
             data = resp.json()
             if not isinstance(data, dict):
                 raise ValueError("Open-Meteo returned invalid JSON")
-            payload = {"location": settings.get("name") or WEATHER_DEFAULT["name"],
+            payload = {"location": settings.get("name") or "",
                        "fetched_at": int(now), "hours": _weather_hours(data, now)}
             with _weather_lock:
                 if state["key"] == key:

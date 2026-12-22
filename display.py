@@ -327,8 +327,13 @@ class SpotifyVinyl:
                 self.track_id = new_id
                 self.track_name = track.get("name") if isinstance(track.get("name"), str) else ""
                 self.artist_name = ", ".join(filter(None, artist_names))
-                if art_url != self.art_cache_url:
+                if art_url != self.art_requested_url:
+                    # Also forget the old cover and any download in flight, or
+                    # a quick skip back would show the other track's artwork.
                     self.art_surface = None
+                    self.art_cache_url = ""
+                    self.art_requested_url = ""
+                    self.art_generation += 1
         self._queue_art(art_url)
 
     # ── Touch handling ──────────────────────────────────────

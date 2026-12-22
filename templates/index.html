@@ -1829,6 +1829,7 @@
   let screenDimmed = false;
   let utilityPanelOpen = false;
   let playbackSeen = false; // a playback answer has been shown since page load
+  let platterInterrupted = false; // stopped by lost contact, not by the listener
   let libraryPlaybackMotion = null;
   let explorerUi = null;
   // Idle time before the screen dims. Overridable for testing/tuning via
@@ -1877,6 +1878,8 @@
     try {
       const response = await fetch("/api/weather/backdrop", { cache: "no-store" });
       if (response.ok) idleBackdrop.setForecast(await response.json());
+      // The server has no forecast recent enough to call "Now".
+      else if (response.status === 503 || response.status === 404) idleBackdrop.setForecast(null);
     } catch (e) { /* offline: keep the current looks */ }
   }
   refreshForecast();
@@ -1954,7 +1957,7 @@
   const FLIP_HOLD_MAX = 1800;
   let lastProgressDraw = 0;
   let lastProgressEmpty = false;
-  const PROGRESS_DRAW_INTERVAL = 125;
+  const PROGRESS_DRAW_INTERVAL = 250;
 
   // ── Draw grooves on canvas (redrawn when the label size changes) ──
   // reveal < 1 draws only the innermost fraction — used by the flagged boot
@@ -2360,9 +2363,18 @@
 
   const LABEL_FALLBACK = { base: "#d9cfba", edge: "#a89a7e", ink: "#241c10", accent: "#8a2d22" };
 
-  function arcFontSize(text, radius, maxPx) {
-    const arcLen = Math.PI * radius * 0.96;
-    return Math.max(8.5, Math.min(maxPx, arcLen / (Math.max(text.length, 6) * 0.62)));
+  // SVG drops any glyph that falls off the end of its path, so measure the
+  // text: shrink it to a readable minimum, then shorten it.
+  const arcMeasure = document.createElement("canvas").getContext("2d");
+  function fitText(text, width, maxPx, minPx, spacing, weight) {
+    arcMeasure.font = `${weight} 100px Montserrat, sans-serif`;
+    let size = 0;
+    for (let length = text.length; length > 0; length--) {
+      const shown = length === text.length ? text : clip(text, length);
+      size = Math.min(maxPx, (width - shown.length * spacing) / (arcMeasure.measureText(shown).width / 100));
+      if (size >= minPx || length <= 6) return { text: shown, size: Math.max(5, size) };
+    }
+    return { text, size: maxPx };
   }
 
   function clip(text, max) {
@@ -2377,8 +2389,8 @@
 
     const single = state.isSingle;
     const pal = labelPalette || LABEL_FALLBACK;
-    const album = clip(state.albumName || state.trackName || "", 34);
-    const artist = clip(state.artistName || "", 36);
+    const album = clip(state.albumName || state.trackName || "", 40);
+    const artist = clip(state.artistName || "", 40);
     const year = (state.releaseDate || "").slice(0, 4);
     const recLabel = clip((state.recordLabel || "").toUpperCase(), 24);
     const side = sideB ? "B" : "A";
@@ -2395,9 +2407,14 @@
     const sideX = single ? 64 : 50;     // side letter / year offset
     const etchR = R + 9;                // dead-wax etching radius
 
-    const titleSize = arcFontSize(album, textR, 13.5);
-    const artistSize = arcFontSize(artist, textR, 11);
-    const marque = (single ? "45 RPM" : "33⅓ RPM") + " · STEREO";
+    // Stop the curved lines short of the side letter and year, and keep the
+    // straight ones inside the curve.
+    const arcLen = Math.PI * textR * 0.86;
+    const chord = 2 * Math.sqrt((textR - 9) ** 2 - marqueY ** 2);
+    const title = fitText(album.toUpperCase(), arcLen, 13.5, 8.5, 1.4, 500);
+    const performer = fitText(artist.toUpperCase(), arcLen, 11, 8, 1.4, 400);
+    const company = fitText(recLabel, chord, 7.5, 6, 0.8, 400);
+    const marque = fitText((single ? "45 RPM" : "33⅓ RPM") + " · STEREO", chord, 8.5, 5, 0.8, 400);
     const cat = "PID-" + (state.trackId || "").replace(/[^a-zA-Z0-9]/g, "").slice(-6).toUpperCase();
     const etch = [cat, "SIDE " + side, year, recLabel].filter(Boolean).join(" ✵ ");
 
@@ -2437,16 +2454,16 @@
       <circle cx="${C}" cy="${C}" r="${R * 0.62}" fill="none" stroke="${pal.ink}" stroke-width="0.6" opacity="0.08"/>
 
       <!-- curved type -->
-      <text font-size="${titleSize.toFixed(1)}" font-weight="500" letter-spacing="1.6" fill="${pal.ink}">
-        <textPath href="#lbl-arc-top" startOffset="50%" text-anchor="middle">${esc(album.toUpperCase())}</textPath>
+      <text font-size="${title.size.toFixed(1)}" font-weight="500" letter-spacing="1.4" fill="${pal.ink}">
+        <textPath href="#lbl-arc-top" startOffset="50%" text-anchor="middle">${esc(title.text)}</textPath>
       </text>
-      <text font-size="${artistSize.toFixed(1)}" font-weight="400" letter-spacing="1.8" fill="${pal.ink}" opacity="0.82">
-        <textPath href="#lbl-arc-bottom" startOffset="50%" text-anchor="middle">${esc(artist.toUpperCase())}</textPath>
+      <text font-size="${performer.size.toFixed(1)}" font-weight="400" letter-spacing="1.4" fill="${pal.ink}" opacity="0.82">
+        <textPath href="#lbl-arc-bottom" startOffset="50%" text-anchor="middle">${esc(performer.text)}</textPath>
       </text>
 
       <!-- marque + record company -->
-      ${recLabel ? `<text x="${C}" y="${C - marqueY + 6}" font-size="7.5" letter-spacing="1.8" fill="${pal.ink}" opacity="0.55" text-anchor="middle">${esc(recLabel)}</text>` : ""}
-      <text x="${C}" y="${C + marqueY}" font-size="8.5" letter-spacing="2.2" fill="${pal.ink}" opacity="0.68" text-anchor="middle">${esc(marque)}</text>
+      ${recLabel ? `<text x="${C}" y="${C - marqueY + 6}" font-size="${company.size.toFixed(1)}" letter-spacing="0.8" fill="${pal.ink}" opacity="0.55" text-anchor="middle">${esc(company.text)}</text>` : ""}
+      <text x="${C}" y="${C + marqueY}" font-size="${marque.size.toFixed(1)}" letter-spacing="0.8" fill="${pal.ink}" opacity="0.68" text-anchor="middle">${esc(marque.text)}</text>
 
       <!-- side marker + year -->
       <text x="${C - sideX}" y="${C + 6}" font-size="17" font-weight="600" fill="${pal.ink}" text-anchor="middle">${side}</text>
@@ -2490,11 +2507,11 @@
         album: albumName, duration: String(durationSec)
       });
       const resp = await fetch("/api/lyrics?" + params);
-      if (!resp.ok) return { lines: [], status: "Lyrics are temporarily unavailable." };
+      if (!resp.ok) return { lines: [], status: "Lyrics are temporarily unavailable.", retry: true };
       const data = await resp.json();
       const lines = parseLRC(data.syncedLyrics);
       return { lines, status: lines.length ? "" : "No synced lyrics for this track." };
-    } catch(e) { return { lines: [], status: "Lyrics are unavailable while offline." }; }
+    } catch(e) { return { lines: [], status: "Lyrics are unavailable while offline.", retry: true }; }
   }
 
   function showLyricsStatus(message, duration) {
@@ -2530,6 +2547,20 @@
     }
     lyricsWrap.classList.toggle("visible", lyricsLines.length > 0);
     currentLyricIdx = -1;
+    // Open at the first line, not wherever the last song had scrolled to.
+    lyricsInner.style.transition = "none";
+    scrollLyricsTo(0);
+    void lyricsInner.offsetWidth;
+    lyricsInner.style.transition = "";
+  }
+
+  // Scroll so the active line sits in the focus lane. Line heights vary
+  // (some lyrics wrap to two rows) but they're STABLE — emphasis is a
+  // transform scale, never a font-size change — so this single offsetTop
+  // read is exact and the column can't drift mid-transition.
+  function scrollLyricsTo(idx) {
+    if (!lyricsLines.length || !lyricLinePool[idx]) return;
+    lyricsInner.style.transform = `translateY(${118 - lyricLinePool[idx].offsetTop}px)`;
   }
 
   function updateLyrics(nowMs) {
@@ -2553,14 +2584,7 @@
       lyricLinePool[i].classList.toggle("past", i < idx);
     }
 
-    // Scroll so the active line sits in the focus lane. Line heights vary
-    // (some lyrics wrap to two rows) but they're STABLE — emphasis is a
-    // transform scale, never a font-size change — so this single offsetTop
-    // read is exact and the column can't drift mid-transition.
-    if (idx >= 0 && lyricLinePool[idx]) {
-      const offset = lyricLinePool[idx].offsetTop - 118; // keep the active line in the focus lane
-      lyricsInner.style.transform = `translateY(${-offset}px)`;
-    }
+    scrollLyricsTo(Math.max(0, idx));
   }
 
   // ── Easing: cubic ease-in-out ──
@@ -2837,8 +2861,8 @@
     if (utilityPanelOpen) return false;
     const minTarget = state.browsing ? 1 : 0;
     const crateMoving = crateTarget !== null && Math.abs(crateScroll - crateTarget) > 0.4;
-    return (!REDUCED_MOTION && state.isPlaying && !state.stale && !state.tracklisting && !state.browsing) || !!flipStartTime ||
-      Math.abs(spinSpeed - spinTarget) > 0.001 || returningToZero ||
+    return (!REDUCED_MOTION && platterRunning() && !state.tracklisting && !state.browsing) || !!flipStartTime ||
+      !!(mtGesture && mtGesture.mode === "twist") || Math.abs(spinSpeed - spinTarget) > 0.001 || returningToZero ||
       Math.abs(minimizeProg - minTarget) > 0.0015 || crateMoving;
   }
 
@@ -3476,6 +3500,9 @@
     return changed;
   }
 
+  const CHIP_ROW_MAX = 860; // the chord at this height, less the bezel
+  let builtCrateSection = null;    // the section the belt currently shows
+  let crateRebuildPending = false; // new data arrived mid-drag
   const CHIP_ARC_R = 2000; // px — must match the #crate-chips top offset
   function renderChips() {
     crateChips.innerHTML = "";
@@ -3502,7 +3529,12 @@
     const gap = 12;
     const widths = els.map(el => el.offsetWidth);
     const total = widths.reduce((a, b) => a + b, 0) + gap * (els.length - 1);
-    let cum = -total / 2;
+    // More sections than the round edge can hold: slide the row so the chosen
+    // one and its neighbours stay on the glass.
+    const active = els.findIndex(el => el.classList.contains("active"));
+    const activeCentre = widths.slice(0, active).reduce((a, b) => a + b + gap, 0) + (widths[active] || 0) / 2 - total / 2;
+    const slack = Math.max(0, (total - CHIP_ROW_MAX) / 2);
+    let cum = -total / 2 - Math.max(-slack, Math.min(slack, active < 0 ? 0 : activeCentre));
     els.forEach((el, i) => {
       const theta = (((cum + widths[i] / 2) / CHIP_ARC_R) * 180) / Math.PI;
       el.style.transform =
@@ -3511,12 +3543,33 @@
     });
   }
 
+  // A background refresh must not move the shelf under someone's finger, or
+  // send them back to the first record.
+  function rebuildCrateInPlace() {
+    if (crateDrag) { crateRebuildPending = true; return; }
+    crateRebuildPending = false;
+    const section = crateSection, focused = crateFocusedIndex();
+    const focusedKey = crateItems[focused] ? (crateItems[focused].uri || "") : "";
+    const previous = crateItems.map(item => JSON.stringify(item)).join();
+    const sections = crateData.sections;
+    const next = sections.find((s, i) => stableSectionKey(s, i) === section);
+    if (crateCards.length && builtCrateSection === section && next &&
+        (next.items || []).map(item => JSON.stringify(item)).join() === previous) return;
+    const sameSection = builtCrateSection === section;
+    buildCrate();
+    const index = sameSection && focusedKey ? crateItems.findIndex(item => item.uri === focusedKey) : -1;
+    if (index > 0) {
+      crateScroll = crateTarget = index * CRATE_SPACING;
+      layoutCrate();
+    }
+  }
+
   function buildCrate() {
     const sections = crateData.sections;
     const sectionIndex = Math.max(0, sections.findIndex((s, i) => stableSectionKey(s, i) === crateSection));
     const section = sections[sectionIndex] || sections[0];
     if (!section) return;
-    crateSection = stableSectionKey(section, sectionIndex);
+    crateSection = builtCrateSection = stableSectionKey(section, sectionIndex);
     crateRotationApproximation = crateSectionIsTopListening(section, sectionIndex);
     crateItems = section.items || [];
     crateBelt.innerHTML = "";
@@ -3644,6 +3697,7 @@
     if (!crateDrag || e.pointerId !== crateDrag.id) return;
     const drag = crateDrag;
     crateDrag = null;
+    if (crateRebuildPending) rebuildCrateInPlace();
     scheduleAnimation(true);
     const max = crateMaxScroll();
 
@@ -3805,7 +3859,8 @@
   }
 
   function clearCrateUi(showEmptyMessage) {
-    crateSection = null;
+    crateSection = builtCrateSection = null;
+    crateRebuildPending = false;
     crateItems = [];
     crateCards = [];
     crateDrag = null;
@@ -3860,7 +3915,7 @@
         crateSection = stableSectionKey(sections[0], 0);
       }
       renderChips();
-      buildCrate();
+      rebuildCrateInPlace();
     }
     shelf.classList.toggle("visible", !state.trackId || state.browsing);
   }
@@ -4112,8 +4167,7 @@
   }
 
   function tlSnap() {
-    tlOffset = Math.max(0, Math.min(tlTracks.length - 1, Math.round(tlOffset)));
-    tlAnimateTo(tlOffset);
+    tlAnimateTo(Math.max(0, Math.min(tlTracks.length - 1, Math.round(tlOffset))));
   }
 
   function buildTlRows() {
@@ -4183,7 +4237,7 @@
       if (r.ok) {
         const d = await r.json();
         tlTracks = (d && d.tracks) || [];
-        if (d && d.album_id) {
+        if (d && d.album_id && tlTracks.length) {
           tracklistCache.delete(d.album_id);
           tracklistCache.set(d.album_id, tlTracks);
           while (tracklistCache.size > 12) tracklistCache.delete(tracklistCache.keys().next().value);
@@ -4324,6 +4378,15 @@
         // It may have landed, so stacking again could play the record twice.
         showWledToast(d.message || "The player did not confirm in time");
         armTlTimeout();
+        return;
+      }
+      if (d && d.status === "partial") {
+        showWledToast("Stacked " + d.queued + " of " + d.of + " tracks");
+        armTlTimeout();
+        return;
+      }
+      if (r.status === 409) {
+        showWledToast("Another record is still being stacked");
         return;
       }
       if (!d || d.status !== "ok") throw new Error("queue failed: " + r.status);
@@ -4512,10 +4575,13 @@
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
     const delta = e.key === "ArrowDown" ? 1 : -1;
-    tlOffset = Math.max(0, Math.min(tlTracks.length - 1, Math.round(tlOffset) + delta));
-    tlAnimateTo(tlOffset);
+    // Count from the selected row: the list may still be gliding to it.
+    const selected = tlRows.findIndex(row => row.tabIndex === 0);
+    const target = Math.max(0, Math.min(tlTracks.length - 1,
+      (selected < 0 ? Math.round(tlOffset) : selected) + delta));
+    tlAnimateTo(target);
     tlRows.forEach(row => { row.tabIndex = -1; });
-    const row = tlRows[tlOffset];
+    const row = tlRows[target];
     if (row) row.tabIndex = 0;
     if (row) row.focus({ preventScroll: true });
     armTlTimeout();
@@ -4818,8 +4884,10 @@
         state.progressMs = positionMs;
         state.lastUpdate = performance.now();
         setTimeout(poll, 400);
+        return;
       }
     } catch (e) { /* receiver offline */ }
+    showWledToast("Couldn't move to that point in the track");
   }
 
   // ── Playback transport: SSE signal + non-overlapping polling fallback ──
@@ -4852,6 +4920,7 @@
 
   function applyIdlePlayback() {
       playbackSeen = true;
+      platterInterrupted = false;
       const hadTrack = !!state.trackId;
       // Tear the player down once. Repeating it on every idle poll cancelled a
       // record that was just being put on, and refreshed the shelf while dimmed.
@@ -4965,7 +5034,9 @@
       // A manual skip already flipped via the swipe handler — if the poll
       // notices the track change just after that flip finished, don't play a
       // second one. (Mid-flip changes are staged into the running flip.)
-      if (hadTrack && !flipStartTime && !libraryPlaybackMotion && now - lastFlipStartedAt > 2600) {
+      if (hadTrack && !flipStartTime && !libraryPlaybackMotion &&
+          // Infinity: a skip whose request is unanswered, so it has not flipped yet.
+          (now - lastFlipStartedAt > 2600 || (pendingManualDirection && pendingManualAt === Infinity))) {
         startRecordFlip(pendingManualDirection || "next");
       }
       // Same-album track change: the artwork URL won't change, so nothing
@@ -4998,9 +5069,15 @@
           if (lyricsTrackId === newKey) showLyricsStatus("Finding synced lyrics…", 0);
         }, 600);
         const durSec = Math.round((track.duration_ms || 0) / 1000);
-        fetchLyrics(state.trackName, state.artistName, state.albumName, durSec)
+        const { trackName, artistName, albumName } = state;
+        const loadLyrics = retryDelays => fetchLyrics(trackName, artistName, albumName, durSec)
           .then(result => {
             if (lyricsTrackId === newKey) {
+              if (result.retry && retryDelays.length) {
+                setTimeout(() => {
+                  if (lyricsTrackId === newKey) loadLyrics(retryDelays.slice(1));
+                }, retryDelays[0]);
+              }
               if (lyricsLoadingTimer) clearTimeout(lyricsLoadingTimer);
               lyricsLoadingTimer = null;
               lyricsLines = result.lines;
@@ -5008,6 +5085,7 @@
               showLyricsStatus(result.status, result.status ? 3500 : 0);
             }
           });
+        loadLyrics([10000, 60000]);
       }
       pendingManualDirection = null;
     } else if (pendingManualDirection === "previous") {
@@ -5034,6 +5112,7 @@
     }
 
     // Playback
+    if (data.stale && platterRunning()) platterInterrupted = true;
     state.isPlaying = data.is_playing || false;
     state.isBuffering = !state.isPlaying && data.is_buffering === true;
     state.progressMs = data.progress_ms || 0;
@@ -5050,12 +5129,14 @@
     renderLabel();
 
     // Spin — but not while browsing, where the record is held minimized.
-    // A page that loads mid-song (such as coming back from Settings) joins the
-    // music already in progress instead of starting the motor again.
+    // A page that loads mid-song (such as coming back from Settings), or regains
+    // a lost connection, joins the music already in progress instead of starting
+    // the motor again.
     if (!state.browsing) {
-      if (!playbackSeen && platterRunning()) resumePlatter();
+      if ((!playbackSeen || platterInterrupted) && platterRunning()) resumePlatter();
       else setSpinTarget(platterRunning() ? 1 : 0);
     }
+    if (!state.stale) platterInterrupted = false;
     playbackSeen = true;
     pauseBtn.setAttribute("aria-label", platterRunning() ? "Pause" : "Play");
     if (platterRunning()) {
@@ -5075,18 +5156,22 @@
   }
 
   function handlePlaybackError(result) {
-    if (result && crateProfileSignal(result.profile)) observeReceiverProfile(result.profile);
-    else markCrateProfileUnknown();
     diagnostics.failures++;
     const sinceGood = lastPlaybackSuccessAt ? performance.now() - lastPlaybackSuccessAt : 0;
+    const outage = sinceGood >= PLAYBACK_ERROR_GRACE_MS || diagnostics.failures >= 3;
+    if (result && crateProfileSignal(result.profile)) observeReceiverProfile(result.profile);
+    // One lost request says nothing about who is listening. Sustained failure
+    // means identity can no longer be verified, so the shelf fails closed.
+    else if (outage) markCrateProfileUnknown();
     const auth = result.status === 401 || result.status === 403;
     if (auth) {
       setConnectionMessage("Owner authorisation is required for this display.", "auth");
-    } else if (sinceGood >= PLAYBACK_ERROR_GRACE_MS || diagnostics.failures >= 3) {
+    } else if (outage) {
       setConnectionMessage("Connection interrupted — showing last known playback.", "offline");
       if (!state.stale && state.trackId) {
         state.progressMs = currentProgressMs();
         state.lastUpdate = performance.now();
+        platterInterrupted = platterInterrupted || platterRunning();
         state.stale = true;
         if (!state.browsing) setSpinTarget(0);
       }
@@ -5138,7 +5223,9 @@
         pollQueued = false;
         queueMicrotask(() => poll("queued"));
       } else {
-        schedulePoll(sseConnected ? POLL_SSE_SAFETY_MS : POLL_FALLBACK_MS);
+        // A failure is rechecked at once: the event stream stays quiet about it.
+        schedulePoll(diagnostics.failures === 1 ? 1000 :
+          sseConnected && !diagnostics.failures ? POLL_SSE_SAFETY_MS : POLL_FALLBACK_MS);
       }
     });
     return pollInFlight;
@@ -5202,9 +5289,28 @@
   }
 
   // ── Playback controls ──
+  // Note the direction before asking: the track can change, and flip the
+  // record, before the skip request itself is answered.
+  async function requestSkip(direction) {
+    pendingManualDirection = direction;
+    pendingManualAt = Infinity;
+    pendingManualProgress = currentProgressMs();
+    const ok = await controlAction(direction);
+    if (pendingManualDirection !== direction) return ok; // already flipped
+    if (!ok) {
+      pendingManualDirection = null;
+      return ok;
+    }
+    pendingManualAt = performance.now();
+    if (direction === "next") startRecordFlip("next");
+    return ok;
+  }
+
   async function controlAction(action) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const resp = await fetch("/api/control/" + action, { method: "POST" });
+      const resp = await fetch("/api/control/" + action, { method: "POST", signal: controller.signal });
       const data = await readControlResponse(resp);
       if (!resp.ok) {
         console.warn("Control failed:", action, data.error || resp.status);
@@ -5218,25 +5324,18 @@
       return true;
     } catch(e) {
       console.warn("Control request failed:", action, e);
+      showWledToast("The display isn't responding. Please try again.");
       return false;
-    }
+    } finally { clearTimeout(timeout); }
   }
 
   skipPrev.addEventListener("click", async () => {
     if (performance.now() < suppressTapUntil) return;
-    if (await controlAction("previous")) {
-      pendingManualDirection = "previous";
-      pendingManualAt = performance.now();
-      pendingManualProgress = currentProgressMs();
-      confirmSwipe("previous");
-    }
+    if (await requestSkip("previous")) confirmSwipe("previous");
   });
   skipNext.addEventListener("click", async () => {
     if (performance.now() < suppressTapUntil) return;
-    if (await controlAction("next")) {
-      startRecordFlip("next");
-      confirmSwipe("next");
-    }
+    if (await requestSkip("next")) confirmSwipe("next");
   });
   pauseBtn.addEventListener("click", async () => {
     if (performance.now() < suppressTapUntil) return;
@@ -5415,6 +5514,7 @@
       // The record follows your fingers — DJ-style.
       returningToZero = false;
       currentAngle = (currentAngle + stepA + 360) % 360;
+      scheduleAnimation(true);
       const preview = Math.max(0, Math.min(
         mtGesture.seekBase + (mtGesture.accumDeg / 360) * TWIST_SECONDS_PER_TURN * 1000,
         state.durationMs));
@@ -5672,18 +5772,7 @@
       lastSwipeAt = now;
       suppressTapUntil = now + 650;
       clearSwipeFeedback();
-      controlAction(action).then(ok => {
-        if (ok) {
-          if (action === "previous") {
-            pendingManualDirection = "previous";
-            pendingManualAt = performance.now();
-            pendingManualProgress = currentProgressMs();
-          } else {
-            startRecordFlip(action);
-          }
-          confirmSwipe(action);
-        }
-      });
+      requestSkip(action).then(ok => { if (ok) confirmSwipe(action); });
       e.preventDefault();
     } else {
       clearSwipeFeedback();
@@ -5890,7 +5979,9 @@
 
   async function fetchWledDiscovered() {
     try {
-      const r = await fetch("/api/wled/discovered");
+      // Once lights are set up, only an open panel is worth a network sweep.
+      const r = await fetch("/api/wled/discovered" +
+        (wledModal.classList.contains("open") ? "" : "?routine=1"));
       if (!r.ok) {
         wledDiscoveryError = r.status === 401 || r.status === 403
           ? "Owner authorisation is required to discover WLED devices."
@@ -5930,6 +6021,7 @@
     wledRefreshTimer = setTimeout(async () => {
       wledRefreshTimer = null;
       if (isIdleForSetup() || wledModal.classList.contains("open")) await refreshWled();
+      if (wledModal.classList.contains("open")) refreshWledList();
       scheduleWledRefresh(wledModal.classList.contains("open") ? 5000 : 10000);
     }, Math.max(0, delay));
   }
@@ -5953,6 +6045,17 @@
       return null;
     }
     return wledStatus.devices.slice();
+  }
+
+  // Redraw the open panel when something changed, keeping keyboard focus.
+  let wledListKey = "";
+  function refreshWledList() {
+    const key = JSON.stringify([wledDiscovered, wledStatus && wledStatus.devices, wledStatusError, wledDiscoveryError]);
+    if (key === wledListKey) return;
+    wledListKey = key;
+    const focused = [...wledList.querySelectorAll("button")].indexOf(document.activeElement);
+    renderWledList();
+    if (focused >= 0) (wledList.querySelectorAll("button")[focused] || wledPower).focus({ preventScroll: true });
   }
 
   function renderWledList() {
@@ -6206,15 +6309,10 @@
       controlAction("play-pause");
     } else if (e.key === "ArrowRight" && state.trackId) {
       e.preventDefault();
-      controlAction("next").then(ok => { if (ok) startRecordFlip("next"); });
+      requestSkip("next");
     } else if (e.key === "ArrowLeft" && state.trackId) {
       e.preventDefault();
-      controlAction("previous").then(ok => {
-        if (!ok) return;
-        pendingManualDirection = "previous";
-        pendingManualAt = performance.now();
-        pendingManualProgress = currentProgressMs();
-      });
+      requestSkip("previous");
     }
   });
 

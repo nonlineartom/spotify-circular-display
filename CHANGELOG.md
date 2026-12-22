@@ -62,6 +62,49 @@ numbers, so audit remediation is recorded under `Unreleased`.
   systemd state; candidate files wait in `build/staged-install/`.
 - The watchdog restarts a web server that stops answering for about five
   minutes, and the kiosk restarts if Chromium exits cleanly.
+- One lost update no longer clears the shelf or browser; it still closes after
+  three failures over eight seconds.
+- Quick skips are kept instead of dropped, and a shelf refresh no longer moves
+  the records under your finger.
+- Long titles and artists fit the record label. Collection chips slide so the
+  chosen one is always on the glass.
+- Lyrics and album tracks that fail to load are tried again. Failed seeks and
+  slow controls say so.
+- Search clears when Explore closes and has a clear button. Its results no
+  longer change underneath a tap.
+- The weather backdrop retries after a failed start, and an unavailable forecast
+  clears the old caption.
+- Keyboard focus stays inside dialogs while they work, and Settings opens the
+  section that holds an invalid value.
+- A receiver that has never been paired is no longer restarted as stuck.
+- Phone pairing recovers by itself when the Pi boots before the router, no longer
+  shows an nginx error when Spotify is slow, and one phone cannot use up
+  everyone's attempts.
+- The web server can no longer modify the scripts that run as root.
+- Re-running setup keeps the working Python environment until a new one is
+  complete, and remembers earlier options.
+- Link previews no longer use up a one-time pairing link, and guests are no
+  longer asked for playback control when handover is on.
+- Seek, volume, track lists and lyrics report a temporary failure instead of
+  showing success or "none found".
+- Stacking a record says when only part of it was queued, and two records can no
+  longer interleave.
+- Lyrics are also found when only the album edition differs.
+- House picks can show covers without Spotify app credentials.
+- Spotify rate limits are respected, and a failed catalogue sign-in no longer
+  slows every request.
+- Light discovery ignores misbehaving devices. Once lights are set up it sweeps
+  the network only while the lights panel is open.
+- A slow receiver no longer freezes the display while a Browse command runs.
+- WLED strips longer than 490 LEDs are driven correctly.
+- The pygame display no longer shows the wrong cover after a quick skip and back.
+- The certificate hostname check works on OpenSSL 3.0.
+- The display no longer waits for the network before starting.
+
+### Changed
+
+- Routine updates use `git merge --ff-only` instead of `git reset --hard`, which
+  discarded the Pi's own audio settings.
 
 ### Added
 

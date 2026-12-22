@@ -99,7 +99,7 @@ def _run_lifecycle(source: str) -> None:
     functions = "\n".join(_explorer_function(name) for name in (
         "close", "clearSelection", "backToBrowser", "refreshLibrary",
         "loadDetail", "playSelection", "setPlayDisabled", "formatTime",
-        "invalidateProfile", "acceptLibraryProfile",
+        "invalidateProfile", "acceptLibraryProfile", "friendlyError",
     ))
     _run_explorer("\n".join((
         setup, functions,

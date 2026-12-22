@@ -36,7 +36,9 @@ the last account that authorized the display.
   non-overlapping polling fallback that preserves the last valid state through
   brief outages.
 - Synced LRCLIB lyrics with bounded caching, correct fractional LRC timestamps,
-  offsets, multiple timestamps and explicit loading/error states.
+  offsets, multiple timestamps and explicit loading/error states. Another
+  edition of the same song is used only when its length matches within two
+  seconds.
 - A receiver-aware, bounded private/house record crate and album track picker.
 - WLED rendering at vinyl speed with smooth pause ramp, failure grace, bounded
   configuration and per-device direction, phase, brightness and gamma.
@@ -252,6 +254,11 @@ INSTALL_TEST_DEPS=1 ./setup.sh         # pytest + Node release gate
 STAGED_INSTALL=1 ./setup.sh            # stage files only; live services untouched
 DATA_DIR=/home/pi/spotify-display-data ./setup.sh  # keep records and House picks across releases
 ```
+
+Setup remembers `DATA_DIR`, `DISPLAY_BACKEND`, `DISPLAY_PORT`,
+`ENABLE_GPIO_BUTTONS` and `TOUCH_ROTATION` in `/etc/spotify-display/install.env`;
+pass an option again only to change it. The Python environment is rebuilt only
+when `requirements.lock`, the Python version or the directory changes.
 
 The known `0712:000a` Waveshare controller reports both touch axes opposite the
 panel's normal mounting, so setup defaults `TOUCH_ROTATION` to `180`. Accepted
@@ -491,6 +498,9 @@ To use another place, or to turn the forecast off, add to `config.json`:
 ```json
 "weather": {"name": "York", "latitude": 53.959, "longitude": -1.0815, "enabled": true}
 ```
+
+Set `latitude` and `longitude` together; if either is missing the default
+location is used. `name` is optional and is only a label.
 
 The mock display (`scripts/run_mock_display.py`) serves a scripted day of
 windy rain, light rain, overcast, dusk, a clear night, night fog, dawn and sun.

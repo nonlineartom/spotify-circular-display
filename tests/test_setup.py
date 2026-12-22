@@ -1,6 +1,7 @@
 """Run the real installer in a sandbox: stubbed tools, redirected system paths."""
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 
@@ -42,11 +43,13 @@ case "$out" in
   *) : > "$out";;
 esac''',
     "python3": r'''
-if [ "$2" = venv ]; then mkdir -p "$4/bin"; printf '#!/bin/sh\n' > "$4/bin/python"; chmod +x "$4/bin/python"; fi''',
+[ "$1" = -V ] && echo "Python 3.13.0"
+if [ "$2" = venv ]; then mkdir -p "$3/bin"; cp "$FAKE_ROOT/venv-python" "$3/bin/python"; fi''',
+    "sha256sum": r'''case "$*" in *--check*) exit 0;; esac; cksum''',
     "systemctl": 'echo "$*" >> "$FAKE_ROOT/systemctl"',
 }
 for _name in ("apt-get", "apt-cache", "groupadd", "usermod", "chown", "udevadm",
-              "sha256sum", "systemd-tmpfiles", "raspi-config", "nmcli"):
+              "systemd-tmpfiles", "raspi-config", "nmcli"):
     STUBS[_name] = "exit 0"
 
 
@@ -65,6 +68,14 @@ class Appliance:
         for directory in (self.units, self.user_units, self.binary.parent, self.root / "etc/tmpfiles.d"):
             directory.mkdir(parents=True)
         self.tmp_path = tmp_path
+        # Stands in for pip: the locked install provides waitress-serve.
+        (self.root / "venv-python").write_text('''#!/bin/bash
+case "$*" in *requirements.lock*)
+  [ -z "${PIP_FAILS:-}" ] || exit 1
+  echo built >> "$FAKE_ROOT/builds"; touch "$(dirname "$0")/waitress-serve"; chmod +x "$(dirname "$0")/waitress-serve";;
+esac
+''')
+        (self.root / "venv-python").chmod(0o755)
 
     def release(self, name="release"):
         project = self.tmp_path / name
@@ -143,17 +154,21 @@ def test_data_directory_is_seeded_once_and_kept_by_the_next_release(appliance):
     (first / "data/vinyls.json").write_text("records")
     (first / "idle_playlists.json").write_text("my picks")
     assert appliance.setup(first, DATA_DIR=str(appliance.data)) == 0, appliance.output
-    assert (appliance.data / "vinyls.json").read_text() == "records"
+    assert not (appliance.data / "vinyls.json").exists()  # copied when the server restarts
     assert (first / "idle_playlists.json").read_text() == "my picks"
 
     dropin = (appliance.units / "spotify-display.service.d/data-dir.conf").read_text()
     assert f'Environment="SPOTIFY_DISPLAY_VINYLS={appliance.data}/vinyls.json"' in dropin
     assert f'ReadWritePaths="-{appliance.data}"' in dropin
+    copy = dropin.split("ExecStartPre=-", 1)[1].splitlines()[0]
+    subprocess.run(shlex.split(copy), cwd=first)
+    assert (appliance.data / "vinyls.json").read_text() == "records"
 
     (appliance.data / "vinyls.json").write_text("records and more")
     second = appliance.release("second")
     (second / "data/vinyls.json").write_text("stale")
     assert appliance.setup(second) == 0, appliance.output
+    subprocess.run(shlex.split(copy), cwd=second)
     assert (appliance.data / "vinyls.json").read_text() == "records and more"
     assert (second / "idle_playlists.json").read_text() == "my picks"
     assert (appliance.units / "spotify-display.service.d/data-dir.conf").read_text() == dropin
@@ -182,3 +197,65 @@ def test_disabled_memory_controller_is_explained(appliance):
     assert appliance.setup(appliance.release()) == 0, appliance.output
     assert "cgroup_enable=memory" in appliance.output
     assert "/boot/firmware/cmdline.txt" in appliance.output
+
+
+def test_unchanged_environment_is_reused(appliance):
+    project = appliance.release()
+    for _ in range(2):
+        assert appliance.setup(project) == 0, appliance.output
+    assert (appliance.root / "builds").read_text() == "built\n"
+    with (project / "requirements.lock").open("a") as lock:
+        lock.write("# newer\n")
+    before = os.readlink(project / "venv")
+    assert appliance.setup(project) == 0, appliance.output
+    assert os.readlink(project / "venv") != before
+    # The running server keeps the environment it was started from.
+    assert (project / before / "bin/waitress-serve").exists()
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_failed_dependency_install_keeps_the_live_environment(appliance, legacy):
+    project = appliance.release()
+    if legacy:
+        (project / "venv/bin").mkdir(parents=True)
+        (project / "venv/bin/waitress-serve").write_text("live")
+    else:
+        assert appliance.setup(project) == 0, appliance.output
+        (project / "venv/bin/waitress-serve").write_text("live")
+        (project / "requirements.lock").write_text("changed")
+    assert appliance.setup(project, PIP_FAILS="1") != 0
+    assert (project / "venv/bin/waitress-serve").read_text() == "live"
+    assert len(list((project / ".venv").glob("pi-*"))) == (0 if legacy else 1)
+
+    assert appliance.setup(project) == 0, appliance.output
+    assert (project / "venv").is_symlink()
+    assert os.access(project / "venv/bin/waitress-serve", os.X_OK)
+    assert not (project / ".venv/replaced").exists()
+
+
+def test_options_are_remembered_until_changed(appliance):
+    def installed():
+        display = (appliance.units / "spotify-display.service").read_text()
+        touch = (appliance.root / "etc/udev/rules.d/70-spotify-display-touch.rules").read_text()
+        return ("DISPLAY_PORT=5050" in display, "0 -1 1 1 0 0" in touch,
+                (appliance.user_units / "default.target.wants/spotify-pygame.service").is_symlink(),
+                [line for line in appliance.systemctl() if "spotify-buttons" in line][-1])
+
+    assert appliance.setup(appliance.release("first"), DISPLAY_PORT="5050", TOUCH_ROTATION="90",
+                           DISPLAY_BACKEND="pygame", ENABLE_GPIO_BUTTONS="1") == 0, appliance.output
+    chosen = (True, True, True, "enable spotify-buttons")
+    assert installed() == chosen
+    assert appliance.setup(appliance.release("second")) == 0, appliance.output
+    assert installed() == chosen
+    assert "Changing remembered options" not in appliance.output
+
+    assert appliance.setup(appliance.release("third"), DISPLAY_PORT="5000") == 0, appliance.output
+    assert installed() == (False, True, True, "enable spotify-buttons")
+    assert "DISPLAY_PORT (5050 -> 5000)" in appliance.output
+
+
+def test_staged_options_are_not_remembered_before_cutover(appliance):
+    project = appliance.release()
+    assert appliance.setup(project, STAGED_INSTALL="1", DISPLAY_PORT="5050") == 0, appliance.output
+    assert not (appliance.root / "etc/spotify-display").exists()
+    assert "DISPLAY_PORT=5050" in (project / "build/staged-install/install.env").read_text()

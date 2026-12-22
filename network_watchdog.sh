@@ -11,6 +11,8 @@ KIOSK_USER="${KIOSK_USER:-${SUDO_USER:-admin}}"
 DISPLAY_PORT="${DISPLAY_PORT:-5000}"
 export SPOTIFY_STATE_FILE="${SPOTIFY_STATE_FILE:-/run/spotify-display/spotify-state.json}"
 
+RECEIVER_STATE_DIR="${RECEIVER_STATE_DIR:-$SCRIPT_DIR/go-librespot}"
+
 # Present only while scripts/resume_spotify.py has the receiver stopped.
 SWAP_MARKER="${SWAP_MARKER:-/run/spotify-display/receiver-handover}"
 
@@ -50,6 +52,13 @@ receiver_has_session() {
         | grep -q "pid=$pid,"
 }
 
+receiver_is_paired() {
+    # Until someone picks the display in Spotify once, there is no login to open
+    # a session with, and restarting only hides the receiver from the picker.
+    [ "$session_seen" -eq 1 ] || grep -qsE '"data"[[:space:]]*:[[:space:]]*"[^"]' \
+        "$RECEIVER_STATE_DIR/state.json" "$RECEIVER_STATE_DIR/credentials.json"
+}
+
 wifi_device() {
     command -v nmcli >/dev/null 2>&1 || return 1
     local route_device
@@ -70,7 +79,8 @@ clear_user_wifi_prompts() {
     uid="$(id -u "$KIOSK_USER" 2>/dev/null || true)"
     [ -n "$uid" ] || return 0
     # Scope cleanup to the kiosk user and known NetworkManager UI processes.
-    pkill -u "$uid" -x nm-connection-editor 2>/dev/null || true
+    # The kernel keeps 15 characters of a process name, which is what -x compares.
+    pkill -u "$uid" -x nm-connection-e 2>/dev/null || true
     pkill -u "$uid" -x nm-applet 2>/dev/null || true
 }
 
@@ -197,6 +207,7 @@ fi
 candidate_state="$network_state"
 candidate_count=0
 stuck_count=0
+session_seen=0
 down_count=0
 STUCK_SAMPLES="${STUCK_SAMPLES:-4}"
 # Exponential backoff between consecutive stuck-receiver restarts so a
@@ -275,13 +286,14 @@ while true; do
             && systemctl is-active --quiet go-librespot.service; then
         if receiver_has_session; then
             stuck_count=0
+            session_seen=1
             outage_recovery=0
             if [ "$restart_backoff" -ne "$RESTART_BACKOFF_BASE" ]; then
                 log "receiver session recovered; restart backoff reset to ${RESTART_BACKOFF_BASE}s"
                 restart_backoff="$RESTART_BACKOFF_BASE"
                 next_restart_at=0
             fi
-        else
+        elif [ "$outage_recovery" -eq 1 ] || receiver_is_paired; then
             stuck_count=$((stuck_count + 1))
             if [ "$stuck_count" -ge "$STUCK_SAMPLES" ]; then
                 if [ "$SECONDS" -lt "$next_restart_at" ]; then

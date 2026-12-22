@@ -37,8 +37,8 @@ On the Pi, keep the catalogue outside the release directory:
 DATA_DIR=/home/pi/spotify-display-data ./setup.sh
 ```
 
-This copies the current catalogue there once, sets `SPOTIFY_DISPLAY_VINYLS` and
-gives the service write access to the directory, which it needs for atomic
+The display's next start copies the current catalogue there once. Setup sets
+`SPOTIFY_DISPLAY_VINYLS` and gives the service write access to the directory, which it needs for atomic
 replacement and the sidecar lock. Setting the variable alone is not enough: the
 unit can otherwise write only to the release directory. `idle_playlists.json`
 (House picks) moves there too, with a link left in the release. Later runs of

@@ -158,7 +158,8 @@
         <svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
       </div>
       <h1><span class="spotify-green">Your crate is linked</span></h1>
-      <p class="subtitle">Your library follows you on Pi Display</p>
+      <p class="subtitle household-copy">Your library follows you on Pi Display</p>
+      <p class="subtitle guest-copy hidden">Your library is on Pi Display for this visit. Guest access ends by itself.</p>
 
       <ol class="steps">
         <li>
@@ -232,6 +233,10 @@
     if (new URLSearchParams(location.search).get('auth') === 'ok') {
       document.getElementById('success').classList.remove('hidden');
       document.getElementById('instructions').classList.add('hidden');
+      if (new URLSearchParams(location.search).get('kind') === 'guest') {
+        document.querySelector('.household-copy').classList.add('hidden');
+        document.querySelector('.guest-copy').classList.remove('hidden');
+      }
     }
   </script>
 </body>

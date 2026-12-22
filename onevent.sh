@@ -15,7 +15,9 @@ BARE_ID="${TRACK_ID:-}"
 BARE_ID="${BARE_ID##*:}"
 export BARE_ID STATE_FILE
 
-python3 << 'PYEOF'
+# -I: the watchdog runs this as root from a directory the web server can write
+# to, so nothing there may be imported.
+python3 -I - << 'PYEOF'
 import fcntl
 import json
 import os

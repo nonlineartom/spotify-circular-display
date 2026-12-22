@@ -200,6 +200,11 @@
       img.addEventListener("error", () => img.replaceWith(fallback), {once:true}); return img;
     }
 
+    // Chromium's own words for a dropped connection or a non-JSON reply mean
+    // nothing on a wall display.
+    function friendlyError(error) {
+      return error instanceof TypeError || error instanceof SyntaxError ? "The display isn't responding. Please try again shortly." : error.message;
+    }
     function status(message) { $("explore-status").textContent = message || ""; }
     function isOpen() { return mode !== null; }
 
@@ -216,7 +221,7 @@
       clearSelection();selectedFocusUri=null;
       items=[];libraryFingerprint="";libraryProfileEpoch=null;
       section="discover";page=0;gridScrollTop=0;loadError="";
-      $("explore-search").value="";
+      $("explore-search").value="";$("explore-search-clear").hidden=true;
       belt.replaceChildren();grid.replaceChildren();mapCovers=[];
       $("search-matches").replaceChildren();
       if(mode==="explore") {
@@ -262,6 +267,7 @@
       clearSelection();
       pointers.clear(); drag = null;
       explore.hidden = true; controls.hidden = true;
+      $("explore-search").value=""; $("explore-search-clear").hidden=true;
       bridge.setModal(false, old === "explore" ? explore : controls);
       if (restore && restoreFocus && restoreFocus.isConnected && !restoreFocus.closest("[hidden]")) restoreFocus.focus({preventScroll:true});
       else if (restore) $("open-records").focus({preventScroll:true});
@@ -309,9 +315,11 @@
     }
 
     function hideSearchKeyboard(focusSearch = false) {
+      const wasOpen = searchKeyboard.isOpen();
       searchKeyboard.close();
       $("explore-search-keyboard").hidden = true;
       $("explore-results").hidden = false;
+      if (wasOpen) render(); // typing only updates the short list of matches
       $("explore-search").setAttribute("aria-expanded", "false");
       if (mode === "explore" && !selected && layout === "mosaic") positionMap();
       if (focusSearch) $("explore-search").focus({preventScroll:true});
@@ -440,7 +448,7 @@
             else if(selected) {selected=items.find(item=>item.uri===selected.uri);renderDetailHero();}
           }
         } catch(error) {
-          if(epoch===libraryEpoch && mode==="explore") {needsRender=true;loadError=error.name==="AbortError" ? "The collection took too long to respond. Please try again." : error.message;}
+          if(epoch===libraryEpoch && mode==="explore") {needsRender=true;building=false;loadError=error.name==="AbortError" ? "The collection took too long to respond. Please try again." : friendlyError(error);}
         } finally {
           clearTimeout(timeout);
           if(epoch===libraryEpoch && refreshAbort===controller) {
@@ -616,7 +624,7 @@
         }));
       } catch(error) {
         if(epoch!==requestEpoch || !selected || mode!=="explore") return;
-        $("detail-status").textContent=error.name==="AbortError" ? "Tracks took too long to load. You can retry or play the full record." : error.message;
+        $("detail-status").textContent=error.name==="AbortError" ? "Tracks took too long to load. You can retry or play the full record." : friendlyError(error);
         $("detail-retry").hidden=false;
       } finally {clearTimeout(timeout);if(detailAbort===controller)detailAbort=null;}
     }
@@ -653,7 +661,7 @@
           }
         }
       } catch(error) {
-        if(epoch===requestEpoch && mode==="explore") $("detail-status").textContent=error.name==="AbortError" ? queue ? "No confirmation yet. Check the queue in Spotify before adding this album again." : "No confirmation from the player yet. Check playback before trying again." : error.message;
+        if(epoch===requestEpoch && mode==="explore") $("detail-status").textContent=error.name==="AbortError" ? queue ? "No confirmation yet. Check the queue in Spotify before adding this album again." : "No confirmation from the player yet. Check playback before trying again." : friendlyError(error);
       } finally {
         clearTimeout(timeout);
         if(playController===controller) {playController=null;playPending=false;setPlayDisabled(false);renderDetailHero();$("detail-queue").textContent="+ Queue album";}
@@ -695,10 +703,11 @@
     }
 
     async function transport(action) {
-      if(controlPending)return;controlPending=true;updateControls();$("controls-status").textContent="";
+      if(controlPending)return;
+      const focused=document.activeElement;controlPending=true;updateControls();$("controls-status").textContent="";
       const epoch=controlEpoch;
       try {const ok=await bridge.control(action);if(epoch===controlEpoch && mode==="controls" && !ok)$("controls-status").textContent="The player didn't respond. Please try again.";}
-      finally {if(epoch===controlEpoch) {controlPending=false;updateControls();}}
+      finally {if(epoch===controlEpoch) {controlPending=false;updateControls();if(document.activeElement===document.body && focused && !focused.disabled)focused.focus({preventScroll:true});}}
     }
 
     // Inset the optical edge from the clip, keeping the smallest sleeves whole.
@@ -825,7 +834,13 @@
     document.addEventListener("visibilitychange",()=>{if(document.hidden) {stopMapMotion();pointers.clear();drag=null;clampMap();positionMap();}});
     reducedMotion.addEventListener("change",()=>{cancelDetailMotion();stopMapMotion();pointers.clear();drag=null;clampMap();positionMap();});
     grid.addEventListener("scroll",()=>{if(mode==="explore" && layout==="grid" && !selected && !$("explore-results").hidden)gridScrollTop=grid.scrollTop;},{passive:true});
-    $("explore-search").addEventListener("input",()=>{page=0;gridScrollTop=0;resetMap();render();});
+    $("explore-search").addEventListener("input",()=>{
+      page=0;gridScrollTop=0;$("explore-search-clear").hidden=!$("explore-search").value;
+      if(searchKeyboard.isOpen()){zoom=1;panX=0;panY=0;renderSearchMatches(results());}else {resetMap();render();}
+    });
+    $("explore-search-clear").addEventListener("click",event=>{
+      event.preventDefault();event.stopPropagation();$("explore-search").value="";$("explore-search").dispatchEvent(new Event("input"));$("explore-search").focus({preventScroll:true});
+    });
     $("explore-search").addEventListener("click",openSearchKeyboard);
     $("explore-search").addEventListener("keydown",event=>{
       if(event.key==="Enter") {event.preventDefault();if(searchKeyboard.isOpen())hideSearchKeyboard(true);else openSearchKeyboard();}

@@ -85,6 +85,19 @@ def client(tmp_path, monkeypatch):
     server._user_token_expiry = 0
     server._user_token_grant_id = None
     server._user_tokens.clear()
+    server._client_token = None
+    server._client_token_expiry = 0
+    server._client_token_retry_at = 0.0
+    server._spotify_blocked.clear()
+
+    send = server._http.send
+
+    def no_network(request, **kwargs):
+        if urlsplit(request.url).hostname == "127.0.0.1":
+            return send(request, **kwargs)
+        raise server.requests.ConnectionError(f"unstubbed request to {request.url}")
+
+    monkeypatch.setattr(server._http, "send", no_network)
     with server._receiver_identity_lock:
         server._receiver_identity.update({
             "alias": None,
@@ -328,7 +341,7 @@ def test_oauth_uses_state_and_pkce_and_stores_persistent_household_profile(clien
     monkeypatch.setattr(server._http, "post", token_exchange)
     monkeypatch.setattr(server._http, "get", spotify_get_for_identity())
     callback = phone_get(web, f"/callback?code=abc&state={query['state'][0]}")
-    assert callback.status_code == 302
+    assert callback.location == "/connect?auth=ok"
     assert captured["data"]["code_verifier"]
     saved = json.loads(config_path.read_text())
     profile = saved["spotify_profiles"]["profiles"]["account-stable"]
@@ -476,7 +489,8 @@ def test_owner_can_explicitly_mint_a_bounded_guest_pairing(client, monkeypatch):
         }),
     )
     monkeypatch.setattr(server._http, "get", spotify_get_for_identity())
-    assert phone_get(web, f"/callback?code=abc&state={state}").status_code == 302
+    callback = phone_get(web, f"/callback?code=abc&state={state}")
+    assert callback.location == "/connect?auth=ok&kind=guest"
 
     grant = json.loads(config_path.read_text())["spotify_profiles"]["profiles"]["account-stable"]
     assert grant["kind"] == "guest"
@@ -1391,7 +1405,7 @@ def test_volume_control_tolerates_wrong_receiver_status_shape(client, monkeypatc
     monkeypatch.setattr(
         server._http,
         "post",
-        lambda *_args, **kwargs: sent.append(kwargs["json"]) or FakeResponse(status_code=204),
+        lambda *_args, **kwargs: sent.append(kwargs["json"]) or FakeResponse(),
     )
 
     response = web.post("/api/control/volume", json={"percent": 50})
@@ -1514,7 +1528,8 @@ def test_lyrics_same_track_requests_are_singleflight(client, monkeypatch):
     leader.start()
     assert started.wait(1)
     duplicate = server.app.test_client().get("/api/lyrics?track=Song&artist=Artist")
-    assert duplicate.status_code == 202
+    assert duplicate.status_code == 503  # the page retries anything but a 2xx
+    assert duplicate.headers["Retry-After"] == "1"
     assert duplicate.get_json()["status"] == "pending"
     release.set()
     leader.join(2)

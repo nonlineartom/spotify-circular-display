@@ -36,6 +36,7 @@
 #explore-search { width:100%; height:52px; color:#f7f1e9; background:transparent; border:0; font:inherit; font-size:16px; padding:0 10px; outline-offset:-2px; }
 #explore-search::placeholder { color:#928d86; }
 #explore-search::-webkit-search-cancel-button { display:none; }
+#explore-search-clear { flex-shrink:0; width:48px; height:48px; margin-right:-10px; border:0; background:transparent; color:#d8cdbf; font-size:26px; line-height:1; }
 .explore-search-label:focus-within { border-color:#e8c9a6; }
 .search-keyboard-heading { display:flex; align-items:center; justify-content:space-between; gap:16px; min-height:38px; font-size:14px; color:#e5dacb; }
 .search-keyboard-heading span { color:#aa9d8b; font-size:13px; }

@@ -222,7 +222,8 @@ gone. After an outage it restarts **only the receiver**, and only if that has no
 rejoined Spotify within about 40 seconds. It performs no
 boot-time restart and does not kill/restart the healthy Flask or graphical
 session. A legacy Raspotify fallback is attempted only when installed and the
-go-librespot health check actually fails.
+go-librespot health check actually fails. A receiver that nobody has paired yet
+is never restarted for having no session: pick Pi Display in Spotify once.
 
 Since 2026-07-19 the watchdog's "network up" check probes real DNS resolution
 of Spotify hosts rather than trusting route presence — a router reboot can
@@ -498,3 +499,12 @@ added from the display:
 ```bash
 sudo systemctl enable --now spotify-wled
 ```
+
+## Phone pairing page unreachable after a power cut
+
+nginx retries every 15 seconds until the Pi has its LAN address. If it keeps
+failing, the address probably changed: compare `ip -4 address` with
+`lan_listen_address` in `deploy/lan-https.json`.
+
+HTTP 429 on a pairing link means that phone tried more than about six times in a
+minute. Wait a minute and use a fresh code.

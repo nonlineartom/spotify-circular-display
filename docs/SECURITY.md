@@ -72,7 +72,11 @@ owner-approved flow:
    human-typeable token expires after 10 minutes. The token lookup is stored as
    a digest; the kiosk retains only the expiring URL in process memory so it can
    render the same prompt.
-2. The URL can be consumed once. Consumption permits one OAuth initiation for
+   Turning on `spotify_handover` or `allow_web_api_control_fallback` additionally
+   requests Spotify playback read/control scopes. Handover asks only household
+   accounts for them, never guests.
+2. The URL can be consumed once, and only by a GET: link previews that probe
+   with HEAD get 405 and do not spend it. Consumption permits one OAuth initiation for
    at most 5 minutes and cannot be promoted to owner scope by query parameters.
 3. OAuth uses one-time `state`, PKCE S256 and a 10-minute flow lifetime. The
    captured receiver alias and random process-local epoch must still match at
