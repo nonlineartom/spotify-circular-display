@@ -14,6 +14,10 @@ INSTALL_RASPOTIFY_FALLBACK="${INSTALL_RASPOTIFY_FALLBACK:-0}"
 INSTALL_TEST_DEPS="${INSTALL_TEST_DEPS:-0}"
 STAGED_INSTALL="${STAGED_INSTALL:-0}"
 TOUCH_ROTATION="${TOUCH_ROTATION:-180}"
+# Optional directory for vinyls.json and idle_playlists.json that outlives
+# releases. A previous choice is remembered, so upgrades need not repeat it.
+DATA_DIR_DROPIN="spotify-display.service.d/data-dir.conf"
+DATA_DIR="${DATA_DIR:-$(sed -n 's/^# DATA_DIR=//p' "/etc/systemd/system/$DATA_DIR_DROPIN" 2>/dev/null || true)}"
 TEMP_ROOT="$(mktemp -d)"
 CONFIG_TMP=""
 cleanup() {
@@ -37,6 +41,14 @@ case "$DISPLAY_PORT" in ''|*[!0-9]*) die "DISPLAY_PORT must be numeric" ;; esac
     || die "DISPLAY_PORT must be between 1 and 65535"
 case "$DISPLAY_BACKEND" in chromium|pygame) ;; *) die "DISPLAY_BACKEND must be chromium or pygame" ;; esac
 case "$STAGED_INSTALL" in 0|1) ;; *) die "STAGED_INSTALL must be 0 or 1" ;; esac
+DATA_DIR="${DATA_DIR%/}"
+case "$DATA_DIR" in
+    '') ;;
+    *[!A-Za-z0-9._/\ -]*) die "DATA_DIR may only contain letters, digits, spaces and . _ - /" ;;
+    "$PROJECT_DIR"|"$PROJECT_DIR"/*) die "DATA_DIR must be outside the release directory" ;;
+    /*) ;;
+    *) die "DATA_DIR must be an absolute path" ;;
+esac
 case "$TOUCH_ROTATION" in
     0) TOUCH_CALIBRATION_MATRIX="1 0 0 0 1 0" ;;
     90) TOUCH_CALIBRATION_MATRIX="0 -1 1 1 0 0" ;;
@@ -44,6 +56,23 @@ case "$TOUCH_ROTATION" in
     270) TOUCH_CALIBRATION_MATRIX="0 1 0 -1 0 1" ;;
     *) die "TOUCH_ROTATION must be 0, 90, 180 or 270" ;;
 esac
+
+RECEIVER_BIN_DIR="/usr/local/bin"
+SYSTEM_UNIT_DIR="/etc/systemd/system"
+TMPFILES_DIR="/etc/tmpfiles.d"
+USER_SYSTEMD_DIR="$APP_HOME/.config/systemd/user"
+if [ "$STAGED_INSTALL" = "1" ]; then
+    # A crash or watchdog restart before cutover must still start the live
+    # release, so everything it would pick up is collected here instead.
+    STAGE_DIR="$PROJECT_DIR/build/staged-install"
+    RECEIVER_BIN_DIR="$STAGE_DIR/bin"
+    SYSTEM_UNIT_DIR="$STAGE_DIR/system"
+    TMPFILES_DIR="$STAGE_DIR/tmpfiles.d"
+    USER_SYSTEMD_DIR="$STAGE_DIR/user"
+    sudo rm -rf "$STAGE_DIR"
+    sudo install -d -m 0755 "$PROJECT_DIR/build" "$STAGE_DIR" \
+        "$RECEIVER_BIN_DIR" "$SYSTEM_UNIT_DIR" "$TMPFILES_DIR"
+fi
 
 step "Installing OS dependencies"
 sudo apt-get update -qq
@@ -125,7 +154,7 @@ printf '%s  %s\n' "$GO_LIBRESPOT_SHA256" "$TEMP_ROOT/$GO_LIBRESPOT_ARCHIVE" \
 mkdir -p "$TEMP_ROOT/go-librespot"
 tar -xzf "$TEMP_ROOT/$GO_LIBRESPOT_ARCHIVE" -C "$TEMP_ROOT/go-librespot"
 [ -f "$TEMP_ROOT/go-librespot/go-librespot" ] || die "go-librespot binary missing from archive"
-sudo install -m 0755 "$TEMP_ROOT/go-librespot/go-librespot" /usr/local/bin/go-librespot
+sudo install -m 0755 "$TEMP_ROOT/go-librespot/go-librespot" "$RECEIVER_BIN_DIR/go-librespot"
 
 [ -f "$PROJECT_DIR/go-librespot/config.yml" ] \
     || die "Tracked canonical go-librespot/config.yml is missing"
@@ -229,6 +258,33 @@ if [ ! -f "$PROJECT_DIR/idle_playlists.json" ] \
         && [ -f "$PROJECT_DIR/idle_playlists.example.json" ]; then
     install -m 0644 "$PROJECT_DIR/idle_playlists.example.json" "$PROJECT_DIR/idle_playlists.json"
 fi
+if [ -n "$DATA_DIR" ]; then
+    [ -d "$DATA_DIR" ] \
+        || sudo install -d -o "$APP_USER" -g "$APP_GROUP" -m 0750 "$DATA_DIR"
+    sudo -u "$APP_USER" test -w "$DATA_DIR" || die "$DATA_DIR is not writable by $APP_USER"
+    # The live release may still be adding records during a staged install, so
+    # there the collection is copied at cutover instead.
+    if [ "$STAGED_INSTALL" = "0" ] && [ ! -e "$DATA_DIR/vinyls.json" ] \
+            && [ -f "$PROJECT_DIR/data/vinyls.json" ]; then
+        sudo install -o "$APP_USER" -g "$APP_GROUP" -m 0640 \
+            "$PROJECT_DIR/data/vinyls.json" "$DATA_DIR/vinyls.json"
+        warn "Copied the Vinyls collection to $DATA_DIR."
+    fi
+    HOUSE_PICKS="$PROJECT_DIR/idle_playlists.json"
+    if [ -f "$HOUSE_PICKS" ] && [ ! -L "$HOUSE_PICKS" ]; then
+        if [ ! -e "$DATA_DIR/idle_playlists.json" ]; then
+            sudo install -o "$APP_USER" -g "$APP_GROUP" -m 0644 \
+                "$HOUSE_PICKS" "$DATA_DIR/idle_playlists.json"
+        elif ! cmp -s "$HOUSE_PICKS" "$DATA_DIR/idle_playlists.json" \
+                && ! cmp -s "$HOUSE_PICKS" "$PROJECT_DIR/idle_playlists.example.json"; then
+            sudo cp -p "$HOUSE_PICKS" \
+                "$DATA_DIR/idle_playlists.replaced-$(date +%Y%m%d-%H%M%S).json"
+            warn "Kept $DATA_DIR/idle_playlists.json; this release's version was saved beside it."
+        fi
+    fi
+    # The server only reads House picks, from its own directory.
+    ln -sfn "$DATA_DIR/idle_playlists.json" "$HOUSE_PICKS"
+fi
 sudo chown "$APP_USER:$APP_GROUP" "$CONFIG"
 
 render_service() {
@@ -258,20 +314,33 @@ render_service() {
 step "Installing hardened system services"
 for service in go-librespot spotify-display spotify-buttons spotify-network-watchdog spotify-wled; do
     render_service "$PROJECT_DIR/services/${service}.service" \
-        "/etc/systemd/system/${service}.service"
+        "$SYSTEM_UNIT_DIR/${service}.service"
 done
 render_service "$PROJECT_DIR/services/spotify-wled.path" \
-    "/etc/systemd/system/spotify-wled.path"
+    "$SYSTEM_UNIT_DIR/spotify-wled.path"
 render_service "$PROJECT_DIR/tmpfiles.d/spotify-display.conf" \
-    "/etc/tmpfiles.d/spotify-display.conf"
-sudo systemd-tmpfiles --create /etc/tmpfiles.d/spotify-display.conf
-sudo systemctl daemon-reload
+    "$TMPFILES_DIR/spotify-display.conf"
+if [ -n "$DATA_DIR" ]; then
+    # A drop-in survives re-rendering the unit in later releases.
+    printf '%s\n' \
+        "# DATA_DIR=$DATA_DIR" \
+        '[Service]' \
+        "Environment=\"SPOTIFY_DISPLAY_VINYLS=$DATA_DIR/vinyls.json\"" \
+        "ReadWritePaths=\"-$DATA_DIR\"" \
+        > "$TEMP_ROOT/data-dir.conf"
+    sudo install -d -m 0755 "$SYSTEM_UNIT_DIR/spotify-display.service.d"
+    sudo install -m 0644 "$TEMP_ROOT/data-dir.conf" "$SYSTEM_UNIT_DIR/$DATA_DIR_DROPIN"
+fi
+if [ "$STAGED_INSTALL" = "0" ]; then
+    sudo systemd-tmpfiles --create "$TMPFILES_DIR/spotify-display.conf"
+    sudo systemctl daemon-reload
+fi
 WLED_CONFIGURED_QUERY='.wled.enabled == true and (
     (((.wled.devices // []) | type) == "array" and ((.wled.devices // []) | length) > 0)
     or (((.wled.host // "") | type) == "string" and ((.wled.host // "") | length) > 0)
 )'
 if ! jq -e "$WLED_CONFIGURED_QUERY" "$CONFIG" >/dev/null; then
-    warn "WLED renderer is dormant; the config path unit activates it after kiosk setup."
+    warn "WLED renderer is dormant; it starts once lights are configured on the kiosk."
 fi
 if [ "$STAGED_INSTALL" = "1" ]; then
     warn "Staged install: system service enable/disable state was preserved."
@@ -290,11 +359,9 @@ else
     fi
     sudo systemctl enable go-librespot spotify-display spotify-network-watchdog \
         spotify-wled.path
-    if jq -e "$WLED_CONFIGURED_QUERY" "$CONFIG" >/dev/null; then
-        sudo systemctl enable spotify-wled
-    else
-        sudo systemctl disable spotify-wled >/dev/null 2>&1 || true
-    fi
+    # The path unit ignores a config.json that already exists at boot. The
+    # launcher exits before starting Python while WLED is off, so this is cheap.
+    sudo systemctl enable spotify-wled
     if [ "$ENABLE_GPIO_BUTTONS" = "1" ]; then
         sudo systemctl enable spotify-buttons
     else
@@ -304,7 +371,6 @@ else
 fi
 
 step "Installing graphical user service"
-USER_SYSTEMD_DIR="$APP_HOME/.config/systemd/user"
 sudo install -d -o "$APP_USER" -g "$APP_PRIMARY_GROUP" -m 0755 "$USER_SYSTEMD_DIR"
 for service in spotify-kiosk spotify-pygame; do
     rendered="$TEMP_ROOT/${service}.user.service"
@@ -328,10 +394,12 @@ else
     sudo -u "$APP_USER" ln -s "../$USER_DISPLAY_SERVICE" \
         "$USER_WANTS_DIR/$USER_DISPLAY_SERVICE"
 fi
-APP_UID="$(id -u "$APP_USER")"
-sudo -u "$APP_USER" XDG_RUNTIME_DIR="/run/user/$APP_UID" \
-    systemctl --user daemon-reload >/dev/null 2>&1 \
-    || warn "User manager is not active yet; it will load the service at next graphical login."
+if [ "$STAGED_INSTALL" = "0" ]; then
+    APP_UID="$(id -u "$APP_USER")"
+    sudo -u "$APP_USER" XDG_RUNTIME_DIR="/run/user/$APP_UID" \
+        systemctl --user daemon-reload >/dev/null 2>&1 \
+        || warn "User manager is not active yet; it will load the service at next graphical login."
+fi
 
 step "Hardening Wi-Fi for unattended recovery"
 if [ "$STAGED_INSTALL" = "1" ]; then
@@ -366,10 +434,28 @@ else
     fi
 fi
 
+step "Checking service memory limits"
+CGROUP_CONTROLLERS="${CGROUP_CONTROLLERS:-/sys/fs/cgroup/cgroup.controllers}"
+if [ -r "$CGROUP_CONTROLLERS" ] && ! grep -qw memory "$CGROUP_CONTROLLERS"; then
+    CMDLINE="/boot/firmware/cmdline.txt"
+    [ -f "$CMDLINE" ] || [ ! -f /boot/cmdline.txt ] || CMDLINE="/boot/cmdline.txt"
+    warn "The kernel's memory controller is off, so the server and kiosk MemoryHigh limits have no effect."
+    warn "To turn it on, append this to the single line in $CMDLINE, then reboot:"
+    warn "    cgroup_enable=memory"
+    warn "For example: sudo sed -i.bak '1s/\$/ cgroup_enable=memory/' $CMDLINE"
+fi
+
 echo
 echo -e "${GREEN}Setup complete.${NC}"
 echo "  User/path:       $APP_USER / $PROJECT_DIR"
 echo "  Server:          http://0.0.0.0:$DISPLAY_PORT (Waitress)"
 echo "  Display backend: $DISPLAY_BACKEND (graphical user service)"
 echo "  Touch rotation:  $TOUCH_ROTATION degrees"
-echo "  Reboot when ready: sudo reboot"
+[ -z "$DATA_DIR" ] || echo "  Persistent data: $DATA_DIR"
+if [ "$STAGED_INSTALL" = "1" ]; then
+    echo "  Staged only: the live receiver and units are unchanged. Cut over with"
+    echo "  docs/DEPLOYMENT.md section 5; the candidate files are in"
+    echo "  $STAGE_DIR"
+else
+    echo "  Reboot when ready: sudo reboot"
+fi

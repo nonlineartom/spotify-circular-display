@@ -68,10 +68,17 @@
 <body>
   <main>
     <div class="mark" aria-hidden="true"></div>
+    {% if guest %}
+    <h1>Bring your music for this visit</h1>
+    <p>Link the Spotify account you are playing on Pi Display. Your playlists and saved albums will show up here while you listen.</p>
+    <a href="/login">Continue with Spotify</a>
+    <p class="note">This is guest access. It ends by itself {{ guest_hours }} {{ "hour" if guest_hours == "1" else "hours" }} after you sign in, and the display then forgets the link. This one-use link expires quickly and only works for the account currently playing. Other listeners see House picks, never your library.</p>
+    {% else %}
     <h1>Link a household Spotify account</h1>
     <p>Link the Spotify account currently playing on Pi Display. Its playlists and saved albums will return automatically whenever that household member takes control.</p>
     <a href="/login">Link or reauthorize with Spotify</a>
     <p class="note">This one-use link expires quickly and is bound to the account currently playing. The household link itself stays saved until it is disconnected or Spotify asks that member to reauthorize. Other, unlinked listeners see House picks — never another person’s library.</p>
+    {% endif %}
   </main>
 </body>
 </html>

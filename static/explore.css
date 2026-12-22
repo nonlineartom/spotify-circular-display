@@ -47,7 +47,7 @@
 .search-match-copy span { margin-top:6px; font-size:12px; color:#b6a997; }
 .search-no-matches { grid-column:1/-1; align-self:center; text-align:center; color:#baa992; font-size:16px; line-height:1.5; padding:0 35px; }
 .explore-tabs { display:flex; gap:7px; overflow-x:auto; padding:3px 1px 10px; scrollbar-width:thin; }
-.explore-tabs button { flex-shrink:0; min-height:42px; padding:0 14px; border:1px solid #49443e; background:transparent; border-radius:99px; color:#c6beb5; font:inherit; font-size:14px; }
+.explore-tabs button { flex-shrink:0; min-height:48px; padding:0 14px; border:1px solid #49443e; background:transparent; border-radius:99px; color:#c6beb5; font:inherit; font-size:14px; }
 .explore-tabs button[aria-selected=true] { background:#e8c9a6; color:#221c17; border-color:#e8c9a6; }
 .explore-view-row { display:flex; justify-content:space-between; align-items:center; gap:18px; margin:3px 0 10px; }
 #explore-description { color:#a9a197; line-height:1.45; font-size:13px; max-width:450px; }

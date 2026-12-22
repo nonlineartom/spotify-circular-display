@@ -65,7 +65,7 @@ def _run_lifecycle(source: str) -> None:
       const document = {querySelectorAll: () => [], createElement: node};
       const explore = node(), controls = node(), grid = node(), belt = node();
       let mode = 'explore', restoreFocus = null, selected = null, selectedFocusUri = null;
-      let items = [], loading = false, loadError = '', refreshing = null;
+      let items = [], loading = false, building = false, loadError = '', refreshing = null;
       let requestEpoch = 0, libraryEpoch = 0, controlEpoch = 0;
       let detailAbort = null, refreshAbort = null, refreshTimer = null, controlTimer = null;
       let playPending = false, playController = null, controlPending = false;
@@ -393,7 +393,7 @@ def test_grid_exposes_the_whole_collection_and_restores_scroll_after_details():
         function clearSelection() {selected = null; $('explore-browser').hidden = false;}
         let mode = 'explore', layout = 'grid', selected = null, selectedFocusUri = null, playPending = false;
         let section = 'all', page = 2, gridScrollTop = 720, drag = null, mapCovers = [], movedUntil = 0;
-        let loading = false, loadError = '', zoom = 1, panX = 0, panY = 0;
+        let loading = false, building = false, loadError = '', zoom = 1, panX = 0, panY = 0;
         let selectedMetadata = null, detailMotion = null, restoringCoverFocus = false, personalStatus = null;
         const pointers = new Map(), searchKeyboard = {isOpen: () => false};
         const items = Array.from({length: 120}, (_, index) => ({uri: `spotify:album:${index}`, title: `Record ${index}`, sections: ['saved']}));
@@ -558,6 +558,27 @@ def test_close_and_immediate_reopen_start_a_fresh_library_request():
       assert.equal(refreshing, null);
       assert.equal(timers.size, 1, 'only the current periodic refresh should remain scheduled');
     """)
+
+
+def test_rebuilding_library_still_shows_the_collection_it_was_sent():
+    _run_lifecycle("""
+      const first = refreshLibrary();
+      requests[0].resolve(response({building: true, sections: [{id: 'saved', items: [
+        {uri: 'spotify:album:cached', title: 'Cached album'}
+      ]}]}));
+      await first;
+      assert.equal(items[0].title, 'Cached album');
+      assert.equal(building, true);
+      assert.equal(timers.get(refreshTimer).delay, 3000);
+    """)
+
+
+def test_inactivity_never_closes_the_browser_during_a_play_request():
+    _run_explorer("\n".join((
+        "let mode = 'explore', playPending = true, controlPending = false, closed = 0;",
+        "function close() {closed++;}", _explorer_function("closeIfIdle"),
+        "closeIfIdle();assert.equal(closed, 0);playPending = false;closeIfIdle();assert.equal(closed, 1);",
+    )))
 
 
 def test_building_library_retry_resumes_periodic_refresh_after_it_finishes():

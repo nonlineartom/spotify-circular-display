@@ -31,11 +31,20 @@ owner access and the current receiver profile epoch. Saves use an atomic file
 replacement and a process/thread lock. A damaged or oversized catalogue is
 reported without overwriting it. Capacity is 250 entries and 512 KiB.
 
-On the Pi, `SPOTIFY_DISPLAY_VINYLS` should point to
-`/home/pi/spotify-display-data/vinyls.json`. The service needs write access
-to the directory for atomic replacement and its sidecar lock. Seed it only
-once from the active catalogue, then keep it across releases and rollbacks.
-For source checkouts, the default remains `data/vinyls.json`.
+On the Pi, keep the catalogue outside the release directory:
+
+```bash
+DATA_DIR=/home/pi/spotify-display-data ./setup.sh
+```
+
+This copies the current catalogue there once, sets `SPOTIFY_DISPLAY_VINYLS` and
+gives the service write access to the directory, which it needs for atomic
+replacement and the sidecar lock. Setting the variable alone is not enough: the
+unit can otherwise write only to the release directory. `idle_playlists.json`
+(House picks) moves there too, with a link left in the release. Later runs of
+`setup.sh` remember the directory and never overwrite the files in it.
+
+Without `DATA_DIR`, the default remains `data/vinyls.json`.
 
 ## Weekly playlists and mixes
 

@@ -103,7 +103,7 @@ def mock_playback_state():
         track_id, art = "mock-track-noart", ""
     elif mode == "badart":
         track_id, art = "mock-track-badart", "/static/mock-album-missing.svg"
-    playing = mode not in {"paused"}
+    playing = mode not in {"paused", "buffering"}
     item = _track(track_id, art)
     if selected_collection:
         item["album"]["id"] = selected_collection["uri"].split(":")[-1]
@@ -115,6 +115,7 @@ def mock_playback_state():
             item["id"] = selected_track["uri"].split(":")[-1]
     return {
         "is_playing": playing,
+        "is_buffering": mode == "buffering",
         "progress_ms": min(244000, 52000 + elapsed if playing else 52000),
         "device": {"volume_percent": volume, "name": "Pi Display"},
         "source": "mock",
@@ -506,7 +507,7 @@ server._http.post = fake_post
 
 @server.app.route("/__mock/state/<mode>", methods=["POST"])
 def mock_state_route(mode):
-    if mode not in {"playing", "paused", "next", "noart", "badart", "idle", "error"}:
+    if mode not in {"playing", "paused", "buffering", "next", "noart", "badart", "idle", "error"}:
         return server.jsonify({"error": "unknown mock mode"}), 404
     set_mode(mode)
     return server.jsonify({"mode": mode})

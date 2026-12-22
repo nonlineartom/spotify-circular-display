@@ -756,5 +756,18 @@
     }
     if (authorised) refreshOverview();
   });
+  // The display's own panel goes back to the player when it has been left on
+  // Settings, unless a pairing code is live or lighting edits are unsaved.
+  const KIOSK_RETURN_MS = 5 * 60 * 1000;
+  let lastInputAt = Date.now();
+  for (const type of ["pointerdown", "keydown", "input", "scroll"]) {
+    document.addEventListener(type, () => { lastInputAt = Date.now(); }, { capture: true, passive: true });
+  }
+  function returnToPlayerWhenIdle() {
+    if (!overview || !overview.local_kiosk || lightingDirty || lightingBusy || pairingBusy) return;
+    if (Date.now() < pairingExpires || Date.now() - lastInputAt < KIOSK_RETURN_MS) return;
+    location.assign("/");
+  }
+  setInterval(returnToPlayerWhenIdle, 15000);
   refreshOverview(true);
 })();

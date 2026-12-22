@@ -56,8 +56,11 @@ def client(tmp_path, monkeypatch):
     server._uri_image_failed.clear()
     server._enrich_last_attempt.clear()
     server._playlist_cache = {"loaded_at": 0, "items": []}
-    server._recent_spins = {"loaded": False, "items": []}
-    server._last_spin_album = None
+    server._recent_spins = {"loaded": False, "accounts": {}}
+    server._recent_spins_dirty = False
+    server._last_spin_key = None
+    server._receiver_failing_since = None
+    server._last_household_account_id = None
     server._crate_cache.update({"built_at": 0, "payload": None})
     server._crate_caches.clear()
     server._crate_caches["generic"] = server._crate_cache
@@ -65,7 +68,7 @@ def client(tmp_path, monkeypatch):
     server._crate_building_key = None
     server._account_generation = 0
     server._profile_generations.clear()
-    server._event_clients = 0
+    server._event_streams.clear()
     server._background_started = False
     server._background_components_started.clear()
     with server._wled_devices_lock:
@@ -209,22 +212,26 @@ def test_recent_spin_loader_skips_wrong_json_shapes(client, tmp_path, monkeypatc
 
     source.write_text(json.dumps(["wrong-root"]))
     server._load_recent_spins()
-    assert server._recent_spins == {"loaded": True, "items": []}
+    assert server._recent_spins == {"loaded": True, "accounts": {}}
 
-    server._recent_spins = {"loaded": False, "items": []}
-    source.write_text(json.dumps({
-        "items": [
-            None,
-            "wrong-entry",
-            {"uri": 42},
-            {"uri": "spotify:album:safe", "artist_ids": ["artist", None, 7]},
-        ],
-    }))
+    # A pre-profile list has no owner, so it must not be shown to anyone.
+    server._recent_spins = {"loaded": False, "accounts": {}}
+    source.write_text(json.dumps({"items": [{"uri": "spotify:album:unattributed"}]}))
     server._load_recent_spins()
-    assert server._recent_spins["items"] == [{
+    assert server._recent_spins["accounts"] == {}
+
+    server._recent_spins = {"loaded": False, "accounts": {}}
+    source.write_text(json.dumps({"accounts": {"broken": "x", "account-a": [
+        None,
+        "wrong-entry",
+        {"uri": 42},
+        {"uri": "spotify:album:safe", "artist_ids": ["artist", None, 7]},
+    ]}}))
+    server._load_recent_spins()
+    assert server._recent_spins["accounts"] == {"account-a": [{
         "uri": "spotify:album:safe",
         "artist_ids": ["artist"],
-    }]
+    }]}
 
 
 def test_legacy_runtime_state_rejects_symlinks_and_oversized_files(client, tmp_path, monkeypatch):
@@ -1701,6 +1708,7 @@ def test_sse_signal_supports_tracks_without_spotify_id(client):
         "active": True,
         "track_id": "local:track:1",
         "is_playing": True,
+        "is_buffering": False,
         "progress_bucket": 1,
         "receiver_available": True,
         "profile_state": "no_receiver",
@@ -1712,18 +1720,42 @@ def test_sse_client_cap_rejects_exhaustion_and_releases_slots(client, monkeypatc
     web, _ = client
     monkeypatch.setattr(server, "MAX_SSE_CLIENTS", 2)
     monkeypatch.setattr(server, "_ensure_event_monitor", lambda: None)
-    first = web.get("/api/events", buffered=False)
-    second = web.get("/api/events", buffered=False)
-    assert first.status_code == second.status_code == 200
-    rejected = web.get("/api/events")
+    lan = web.get("/api/events", buffered=False, environ_base=remote())
+    assert lan.status_code == 200
+    # The remaining slot is the kiosk's, however many LAN tabs ask for it.
+    rejected = web.get("/api/events", environ_base=remote())
     assert rejected.status_code == 503
     assert rejected.headers["Retry-After"] == "10"
-    second.close()
-    replacement = web.get("/api/events", buffered=False)
+    kiosk = web.get("/api/events", buffered=False)
+    assert kiosk.status_code == 200
+    lan.close()
+    replacement = web.get("/api/events", buffered=False, environ_base=remote())
     assert replacement.status_code == 200
     replacement.close()
-    first.close()
-    assert server._event_clients == 0
+    kiosk.close()
+    assert not server._event_streams
+
+
+def test_reloaded_kiosk_page_supersedes_its_own_unreaped_stream(client, monkeypatch):
+    web, _ = client
+    monkeypatch.setattr(server, "MAX_SSE_CLIENTS", 2)
+    monkeypatch.setattr(server, "_ensure_event_monitor", lambda: None)
+    lan = web.get("/api/events", buffered=False, environ_base=remote())
+    old = web.get("/api/events", buffered=False)
+    old_events = iter(old.response)
+    next(old_events)  # connected and now waiting for the next change
+
+    new = web.get("/api/events", buffered=False)
+
+    assert new.status_code == 200
+    started = time.monotonic()
+    assert list(old_events) == []  # ended at once, not at the next keepalive
+    assert time.monotonic() - started < 2
+    assert len(server._event_streams) == 2
+    assert b"event: playback" in next(iter(new.response))
+    for response in (lan, old, new):
+        response.close()
+    assert not server._event_streams
 
 
 def test_receiver_username_selects_context_but_is_never_public(client, monkeypatch):
@@ -1747,6 +1779,7 @@ def test_receiver_username_selects_context_but_is_never_public(client, monkeypat
 
 def test_receiver_outage_rotates_epoch_and_returns_only_opaque_context(client, monkeypatch):
     web, _ = client
+    monkeypatch.setattr(server, "RECEIVER_OUTAGE_GRACE_SECONDS", 0)
     old_epoch = server._observe_receiver_identity("PrivateAlias")["epoch"]
 
     def offline(*_args, **_kwargs):

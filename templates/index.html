@@ -867,11 +867,12 @@
      display never exposes Spotify account handles or identifiers. */
   #crate-profile-prompt {
     position: absolute;
-    top: 964px;
+    /* The band above the section chips: the round edge is wide enough here
+       for an address, and the navigation buttons own the bottom. */
+    top: 122px;
     left: 50%;
     transform: translateX(-50%) translateY(8px);
-    width: min(760px, 72vw);
-    min-height: 44px;
+    width: 600px;
     z-index: 31;
     display: flex;
     align-items: center;
@@ -882,12 +883,18 @@
     visibility: hidden;
     pointer-events: none;
     color: rgba(255,255,255,0.70);
-    font-size: 12.5px;
+    font-size: 15px;
     line-height: 1.35;
     text-align: center;
     transition: opacity var(--dur-med) ease, transform var(--dur-med) ease,
       visibility var(--dur-med);
   }
+  /* It takes over from the weather caption while there is something to do. */
+  #shelf:has(#crate-profile-prompt.visible) #weather-caption { visibility: hidden; }
+  /* While browsing, the parked record fills that band, so only the address (or
+     a one-line note) shows, between the record caption and the buttons. */
+  #viewport.browsing #crate-profile-prompt { top: 948px; }
+  #viewport.browsing #crate-profile-copy:has(+ #crate-profile-link:not([hidden])) { display: none; }
   #crate-profile-prompt.visible {
     opacity: 1;
     visibility: visible;
@@ -896,7 +903,7 @@
   #crate-profile-copy { max-width: 620px; }
   #crate-profile-link {
     display: block;
-    max-width: 700px;
+    max-width: 560px;
     border: 1px solid rgba(255,255,255,0.22);
     border-radius: var(--r-pill);
     padding: 7px 14px;
@@ -1445,7 +1452,10 @@
 
   #wled-toast {
     position: absolute;
-    bottom: 36px;
+    bottom: 96px; /* clear of the navigation buttons */
+    width: max-content;
+    max-width: 560px;
+    text-align: center;
     left: 50%;
     transform: translateX(-50%) translateY(20px);
     z-index: 80;
@@ -1463,10 +1473,11 @@
   #connection-status {
     position: absolute;
     left: 50%;
-    bottom: 28px;
-    z-index: 46;
+    bottom: 96px; /* clear of the navigation buttons */
+    z-index: 49;
     transform: translateX(-50%) translateY(12px);
-    max-width: 620px;
+    width: max-content;
+    max-width: 560px;
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
@@ -1792,6 +1803,7 @@
   // ── State ──
   let state = {
     isPlaying: false,
+    isBuffering: false,
     progressMs: 0,
     durationMs: 1,
     trackId: null,
@@ -1816,6 +1828,7 @@
 
   let screenDimmed = false;
   let utilityPanelOpen = false;
+  let playbackSeen = false; // a playback answer has been shown since page load
   let libraryPlaybackMotion = null;
   let explorerUi = null;
   // Idle time before the screen dims. Overridable for testing/tuning via
@@ -1824,7 +1837,9 @@
 
   // Quiet chrome: skip arrows retire after this long without a touch.
   const CONTROLS_IDLE_MS = 8000;
+  const UTILITY_IDLE_MS = 3 * 60 * 1000; // Explore and Controls return to the player
   let lastInteractionAt = performance.now();
+  let lastPlayingAt = -Infinity;
 
   // ── Flourishes (Phase 6) — default ON since 2026-07-02; URL params
   // disable individually if the live trial argues against one:
@@ -1931,6 +1946,7 @@
   let pendingArt = null;
   let pendingPalette = undefined;
   let artworkEpoch = 0;
+  let committedArt = { url: "", palette: null }; // newest decoded cover, shown or staged
   let artworkLoadFailedAt = -Infinity;
   let flipArtSwapped = false;
   let flipHoldDeadline = 0;
@@ -2187,6 +2203,10 @@
     if (state.tracklisting) armTlTimeout();
     scheduleAnimation(true);
   }
+
+  // Dimming waits for both the last touch and the last music, so a pause after
+  // a long listen does not black the screen out at once.
+  function lastAwakeAt() { return Math.max(lastInteractionAt, lastPlayingAt); }
 
   function setPlayerMode(hasTrack) {
     viewport.classList.toggle("playing", hasTrack);
@@ -2580,6 +2600,11 @@
           discFace.style.transform = "scaleX(-1)";
         } else if (flipHoldDeadline && now >= flipHoldDeadline) {
           flipArtSwapped = true; // give up waiting — plain turn-over
+          // A second flip can drop a cover the first had staged but not shown.
+          if (committedArt.url && committedArt.url === state.artUrl &&
+              artworkEl.getAttribute("src") !== committedArt.url) {
+            commitArtworkBundle(committedArt.url, committedArt.palette);
+          }
         } else {
           if (!flipHoldDeadline) flipHoldDeadline = now + FLIP_HOLD_MAX;
           flipStartTime = now - FLIP_DURATION * 0.5;
@@ -2677,6 +2702,7 @@
   // response from a skipped track can never recolour or overwrite the current
   // record, and the label/accent change in the same frame as the decoded image.
   function commitArtworkBundle(url, palette) {
+    committedArt = { url, palette };
     if (flipStartTime && !flipArtSwapped) {
       pendingArt = url;
       pendingPalette = palette;
@@ -2689,17 +2715,19 @@
     }
   }
 
-  function artworkRequestIsCurrent(epoch, playbackKey, url) {
-    return epoch === artworkEpoch && playbackKey === state.playbackKey && url === state.artUrl;
+  // Keyed by cover, not track: skipping within an album must not discard the
+  // cover both tracks share, because nothing would request it again.
+  function artworkRequestIsCurrent(epoch, url) {
+    return epoch === artworkEpoch && url === state.artUrl;
   }
 
-  function stageArtworkBundle(url, palette, epoch, playbackKey) {
-    if (!artworkRequestIsCurrent(epoch, playbackKey, url)) return;
+  function stageArtworkBundle(url, palette, epoch) {
+    if (!artworkRequestIsCurrent(epoch, url)) return;
     commitArtworkBundle(url, palette);
   }
 
-  function failArtworkBundle(epoch, playbackKey, url) {
-    if (!artworkRequestIsCurrent(epoch, playbackKey, url)) return false;
+  function failArtworkBundle(epoch, url) {
+    if (!artworkRequestIsCurrent(epoch, url)) return false;
     artworkLoadFailedAt = performance.now();
     // Keep state.artUrl pointing at the desired remote URL so the normal retry
     // window can recover it, but never leave the previous record visible.
@@ -2717,7 +2745,7 @@
     commitArtworkBundle(NEUTRAL_ART_URL, null);
   }
 
-  async function loadArtworkBundle(url, playbackKey) {
+  async function loadArtworkBundle(url) {
     const epoch = ++artworkEpoch;
     const imageReady = new Promise((resolve, reject) => {
       const image = new Image();
@@ -2743,13 +2771,13 @@
       paletteReady,
     ]);
     if (imageResult.status !== "fulfilled") {
-      failArtworkBundle(epoch, playbackKey, url);
+      failArtworkBundle(epoch, url);
       return;
     }
-    if (!artworkRequestIsCurrent(epoch, playbackKey, url)) return;
+    if (!artworkRequestIsCurrent(epoch, url)) return;
     artworkLoadFailedAt = -Infinity;
     const palette = paletteResult.status === "fulfilled" ? paletteResult.value : null;
-    stageArtworkBundle(url, palette, epoch, playbackKey);
+    stageArtworkBundle(url, palette, epoch);
   }
 
   // Title goes in as an inner span so overflow can edge-fade + take one
@@ -2821,14 +2849,16 @@
       animationWakeTimer = null;
     }
     if (immediate || animationNeedsFullRate()) {
-      lastFrameTime = performance.now();
+      // Only a loop that was parked starts a new clock. Resetting it between
+      // frames lost the time spent drawing, so the platter ran slow.
+      if (performance.now() - lastFrameTime > 250) lastFrameTime = performance.now();
       animationRaf = requestAnimationFrame(animate);
       return;
     }
     if (animationWakeTimer) return;
     // Static paused/idle scenes only need a low-rate tick to notice the dim
     // deadline. Any input, poll or transition requests an immediate frame.
-    const untilDim = utilityPanelOpen ? 1000 : Math.max(50, DIM_DELAY - (performance.now() - lastInteractionAt));
+    const untilDim = utilityPanelOpen ? 1000 : Math.max(50, DIM_DELAY - (performance.now() - lastAwakeAt()));
     animationWakeTimer = setTimeout(() => {
       animationWakeTimer = null;
       if (!screenDimmed) {
@@ -2872,6 +2902,7 @@
       lastFrameTime = performance.now();
       scheduleAnimation(true);
       scheduleWledRefresh(0);
+      if (idleApplied && !state.trackId) updateShelf();
     }
   }
 
@@ -2914,14 +2945,19 @@
     viewport.classList.toggle("controls-idle",
       !!state.trackId && now - lastInteractionAt > CONTROLS_IDLE_MS);
     const modalOpen = utilityPanelOpen || $("wled-modal").classList.contains("open");
-    const shouldDim = !state.isPlaying && !modalOpen && now - lastInteractionAt >= DIM_DELAY;
+    if (platterRunning()) lastPlayingAt = now;
+    const shouldDim = !platterRunning() && !modalOpen && now - lastAwakeAt() >= DIM_DELAY;
     if (shouldDim !== screenDimmed) setScreenDimmed(shouldDim);
     if (screenDimmed) {
       // No rAF is scheduled while dimmed. The optional clock has its own
       // minute-aligned timer, so both CPU and GPU truly sleep.
       return;
     }
-    if (utilityPanelOpen) { scheduleAnimation(); return; }
+    if (utilityPanelOpen) {
+      if (now - lastInteractionAt >= UTILITY_IDLE_MS) explorerUi.closeIfIdle();
+      scheduleAnimation();
+      return;
+    }
 
     // --- Minimize morph easing (pinch to/from the crate) ---
     const minTarget = state.browsing ? 1 : 0;
@@ -2985,7 +3021,9 @@
           rpmCurrent += (rpmTarget - rpmCurrent) * Math.min(1, dt / RPM_EASE_MS);
           if (Math.abs(rpmCurrent - rpmTarget) < 0.02) rpmCurrent = rpmTarget;
         }
-        currentAngle += ((rpmCurrent * 360) / 60000) * dt * spinSpeed;
+        // Returning from the shelf the platter never stopped, so its speed
+        // follows the cover rounding back into a record, not the motor ramp.
+        currentAngle += ((rpmCurrent * 360) / 60000) * dt * spinSpeed * (1 - minimizeProg);
         currentAngle %= 360;
       }
     }
@@ -3172,6 +3210,19 @@
   }
 
   // ── Spin control ──
+  // A track that is buffering has not been paused: the record keeps turning.
+  function platterRunning() {
+    return !state.stale && (state.isPlaying || state.isBuffering);
+  }
+
+  // Show music that was already playing, at full speed and without the ramp.
+  function resumePlatter() {
+    if (REDUCED_MOTION) return;
+    spinTarget = spinSpeed = spinStartSpeed = 1;
+    returningToZero = false;
+    scheduleAnimation(true);
+  }
+
   function setSpinTarget(target) {
     if (REDUCED_MOTION) target = 0;
     if (spinTarget === target) return;
@@ -3968,8 +4019,10 @@
     viewport.classList.remove("browsing");
     if (browseTimer) { clearTimeout(browseTimer); browseTimer = null; }
     if (state.trackId) shelf.classList.remove("visible");
-    // Record is upright (angle 0) — spin it back up if playback continues.
-    setSpinTarget(state.isPlaying ? 1 : 0);
+    // The shelf only hid the platter. If the music is still going, rejoin it at
+    // speed: the motor start is for playback that really was stopped.
+    if (platterRunning()) resumePlatter();
+    else setSpinTarget(0);
     scheduleAnimation(true);
   }
 
@@ -4267,6 +4320,12 @@
         body: JSON.stringify({ uri: album.uri }),
       });
       const d = r.ok ? await r.json() : null;
+      if (d && d.status === "unconfirmed") {
+        // It may have landed, so stacking again could play the record twice.
+        showWledToast(d.message || "The player did not confirm in time");
+        armTlTimeout();
+        return;
+      }
       if (!d || d.status !== "ok") throw new Error("queue failed: " + r.status);
       showWledToast("Stacked next · " + (album.title || "album") +
         (d.queued ? " (" + d.queued + " tracks)" : ""));
@@ -4789,8 +4848,18 @@
     pollTimer = setTimeout(() => poll("timer"), Math.max(0, delay));
   }
 
+  let idleApplied = false;
+
   function applyIdlePlayback() {
+      playbackSeen = true;
       const hadTrack = !!state.trackId;
+      // Tear the player down once. Repeating it on every idle poll cancelled a
+      // record that was just being put on, and refreshed the shelf while dimmed.
+      if (idleApplied && !hadTrack) {
+        if (!screenDimmed) updateShelf();
+        return;
+      }
+      idleApplied = true;
       if (state.tracklisting) closeTracklist();
       tlTracks = [];
       tlRows = [];
@@ -4810,6 +4879,7 @@
       state.trackUri = "";
       state.playbackKey = null;
       state.isPlaying = false;
+      state.isBuffering = false;
       state.stale = false;
       state.progressMs = 0;
       state.durationMs = 1;
@@ -4901,9 +4971,10 @@
       // Same-album track change: the artwork URL won't change, so nothing
       // would ever be staged — feed the current art to the running flip so
       // the 90° reveal (with its A/B side toggle) happens without holding.
-      if (flipStartTime && !flipArtSwapped && artUrl && artUrl === state.artUrl) {
+      if (flipStartTime && !flipArtSwapped && artUrl && artUrl === state.artUrl &&
+          committedArt.url === artUrl) {
         pendingArt = artUrl;
-        pendingPalette = labelPalette;
+        pendingPalette = committedArt.palette;
       }
       state.playbackKey = newKey;
       state.trackId = spotifyTrackId(track) || newKey;
@@ -4946,8 +5017,8 @@
       const restarted = incomingProgress + 1000 < pendingManualProgress;
       if (restarted || now - pendingManualAt >= 1000) {
         startRecordFlip("previous");
-        pendingArt = state.artUrl || artworkEl.currentSrc || artworkEl.src || "";
-        pendingPalette = labelPalette;
+        pendingArt = committedArt.url || artworkEl.currentSrc || artworkEl.src || "";
+        pendingPalette = committedArt.url ? committedArt.palette : labelPalette;
         pendingManualDirection = null;
       }
     }
@@ -4957,13 +5028,14 @@
     if (artUrl && (artUrl !== state.artUrl ||
         (artworkLoadFailedAt > 0 && now - artworkLoadFailedAt > 15000))) {
       state.artUrl = artUrl;
-      loadArtworkBundle(artUrl, newKey);
+      loadArtworkBundle(artUrl);
     } else if (!artUrl && trackChanged) {
       stageNeutralArtwork(newKey);
     }
 
     // Playback
     state.isPlaying = data.is_playing || false;
+    state.isBuffering = !state.isPlaying && data.is_buffering === true;
     state.progressMs = data.progress_ms || 0;
     state.durationMs = track.duration_ms || 1;
     state.lastUpdate = now;
@@ -4978,9 +5050,18 @@
     renderLabel();
 
     // Spin — but not while browsing, where the record is held minimized.
-    if (!state.browsing) setSpinTarget(state.isPlaying ? 1 : 0);
-    pauseBtn.setAttribute("aria-label", state.isPlaying ? "Pause" : "Play");
-    if (state.isPlaying && screenDimmed) setScreenDimmed(false);
+    // A page that loads mid-song (such as coming back from Settings) joins the
+    // music already in progress instead of starting the motor again.
+    if (!state.browsing) {
+      if (!playbackSeen && platterRunning()) resumePlatter();
+      else setSpinTarget(platterRunning() ? 1 : 0);
+    }
+    playbackSeen = true;
+    pauseBtn.setAttribute("aria-label", platterRunning() ? "Pause" : "Play");
+    if (platterRunning()) {
+      lastPlayingAt = now;
+      if (screenDimmed) setScreenDimmed(false);
+    }
 
     // Show controls when track is loaded
     skipPrev.classList.toggle("visible", !!state.trackId);
@@ -5746,7 +5827,7 @@
     if (wledToastTimer) clearTimeout(wledToastTimer);
     wledToastTimer = setTimeout(() => {
       wledToast.classList.remove("visible");
-    }, 3000);
+    }, Math.max(3000, String(message).length * 65)); // long enough to read
   }
 
   function isIdleForSetup() {

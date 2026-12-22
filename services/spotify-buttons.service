@@ -10,7 +10,11 @@ Type=simple
 User=@APP_USER@
 Group=@APP_GROUP@
 SupplementaryGroups=gpio
-WorkingDirectory=@PROJECT_DIR_SYSTEMD@
+# lgpio creates its .lgd-nfy pipes in the working directory (or LG_WD), and the
+# project tree is read-only here.
+RuntimeDirectory=spotify-buttons
+WorkingDirectory=/run/spotify-buttons
+Environment=LG_WD=/run/spotify-buttons
 ExecStart="@PROJECT_DIR@/venv/bin/python" "@PROJECT_DIR@/gpio_buttons.py"
 Restart=on-failure
 RestartSec=10

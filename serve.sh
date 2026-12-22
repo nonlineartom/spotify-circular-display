@@ -20,9 +20,12 @@ if [ "$DISPLAY_PORT" -lt 1 ] || [ "$DISPLAY_PORT" -gt 65535 ]; then
 fi
 
 cd "$PROJECT_DIR"
+# Waitress normally strips forwarding headers from untrusted proxies. Flask only
+# uses them to refuse kiosk trust, so it must see them.
 exec "$PROJECT_DIR/venv/bin/waitress-serve" \
     --listen="${DISPLAY_HOST}:${DISPLAY_PORT}" \
     --threads="$WAITRESS_THREADS" \
     --channel-timeout=30 \
+    --no-clear-untrusted-proxy-headers \
     --ident="Spotify-Pi-Display" \
     server:app

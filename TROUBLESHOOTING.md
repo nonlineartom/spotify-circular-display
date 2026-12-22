@@ -173,8 +173,8 @@ as a wrong key and ask an agent for a *new* secret (`GetSecrets` with `REQUEST_N
 activation fails with `no-secrets`, which **blocks autoconnect**. That block is not
 cleared by `autoconnect-retries`; only an explicit `nmcli connection up` clears it.
 
-So the load-bearing layer is the **`spotify-network-watchdog`**: while the network
-is down it keeps re-issuing `nmcli connection up` for the Wi-Fi profile. That uses
+So the load-bearing layer is the **`spotify-network-watchdog`**: while the Wi-Fi
+link is down it keeps re-issuing `nmcli device connect`. That uses
 the stored PSK (no prompt), reconnects within seconds of the AP returning, clears
 the `no-secrets` autoconnect block, and cancels NM's outstanding secret request —
 which dismisses any dialog an agent managed to draw. The Pi self-heals after a
@@ -217,8 +217,9 @@ sudo systemctl restart NetworkManager
 
 This is usually the Spotify Connect receiver failing to re-advertise after a
 confirmed network transition. The remediated `spotify-network-watchdog`
-debounces network state, reactivates the selected Wi-Fi device while offline and
-restarts **only the receiver** after the network has recovered. It performs no
+debounces network state and reconnects Wi-Fi only when the link or the router is
+gone. After an outage it restarts **only the receiver**, and only if that has not
+rejoined Spotify within about 40 seconds. It performs no
 boot-time restart and does not kill/restart the healthy Flask or graphical
 session. A legacy Raspotify fallback is attempted only when installed and the
 go-librespot health check actually fails.
@@ -424,7 +425,8 @@ token; a 200 response means the proxy has accidentally inherited kiosk trust.
 
 Since 2026-07-19 the idle shelf no longer reverts to House picks merely
 because the receiver has no session: with nobody casting, the server falls
-back to the most recently authenticated **household** profile indefinitely
+back to the **household** member who listened last (or the most recently linked
+one after a restart) indefinitely
 (owner preference). House picks with an idle receiver therefore now means no
 valid household profile exists — check `/api/auth/status` below. Guest grants
 never persist this way, and an active but unlinked listener still sees House
@@ -465,3 +467,34 @@ inspect the service log without printing the username or any token.
   deliberately filtered appliance network.
 - Export redacted health counters to a local monitor, without exporting tokens,
   private library content or Wi-Fi credentials.
+
+## Wi-Fi is connected but the internet is down
+
+The watchdog leaves a link alone while the router answers, even when DNS or the
+internet is down. If the link is up but the router is silent, it reconnects
+after about 90 seconds, then backs off from 5 to 30 minutes.
+
+## Display frozen or web server not answering
+
+The watchdog restarts `spotify-display` when `/api/info` gives no reply for
+about five minutes, at most once every 30 minutes, and logs `web server has not
+answered`. A crashed page inside a running Chromium is not detected:
+
+```bash
+systemctl --user restart spotify-kiosk
+```
+
+## Memory limits have no effect
+
+If `cat /sys/fs/cgroup/cgroup.controllers` does not list `memory`, append
+`cgroup_enable=memory` to the single line in `/boot/firmware/cmdline.txt` and
+reboot.
+
+## Lights stay off after a reboot
+
+Installs made before 2026-12-22 did not enable the renderer when lights were
+added from the display:
+
+```bash
+sudo systemctl enable --now spotify-wled
+```

@@ -164,7 +164,7 @@
     const explore = $("explore-modal"), controls = $("controls-modal");
     const grid = $("explore-grid"), map = $("explore-map"), belt = $("explore-map-belt");
     let mode = null, restoreFocus = null, selected = null, selectedFocusUri = null;
-    let items = [], section = "discover", page = 0, layout = "mosaic", loading = false, loadError = "", refreshing = null;
+    let items = [], section = "discover", page = 0, layout = "mosaic", loading = false, building = false, loadError = "", refreshing = null;
     let requestEpoch = 0, libraryEpoch = 0, controlEpoch = 0;
     let detailAbort = null, refreshAbort = null, refreshTimer = null, controlTimer = null;
     let playPending = false, playController = null, controlPending = false;
@@ -210,7 +210,7 @@
       // hidden cover nodes and outstanding detail/play requests.
       libraryEpoch++;
       if(refreshAbort) refreshAbort.abort();
-      refreshAbort=null;refreshing=null;loading=false;
+      refreshAbort=null;refreshing=null;loading=false;building=false;
       clearTimeout(refreshTimer);refreshTimer=null;
       stopMapMotion();pointers.clear();drag=null;
       clearSelection();selectedFocusUri=null;
@@ -339,6 +339,7 @@
 
     function render() {
       if (mode !== "explore" || selected) return;
+      const busy = loading || (building && !items.length);
       cancelDetailMotion();
       stopMapMotion(); pointers.clear(); drag=null;
       updateTabs();
@@ -379,12 +380,12 @@
       const total = `${filtered.length} ${section==="made_for_you"?(filtered.length===1?"mix":"mixes"):(filtered.length===1?"record":"records")}`;
       $("explore-count").textContent = filtered.length ? total + (layout === "mosaic" ? ` · ${page+1} of ${batch.pageCount}` : "") : "";
       $("explore-hint").textContent = layout === "mosaic" ? "Drag a cover towards the centre · tap to take a look" : "Swipe up to explore · tap a cover for details";
-      $("explore-retry").hidden = !loadError && !loading;
-      $("explore-retry").disabled = loading;
-      $("explore-connect").hidden = !!items.length || loading;
-      $("explore-empty-title").textContent = loading ? "Finding your next record…" : loadError ? "The collection is taking a moment." : items.length ? "No matching records." : "Your next record starts here.";
+      $("explore-retry").hidden = !loadError && !busy;
+      $("explore-retry").disabled = busy;
+      $("explore-connect").hidden = !!items.length || busy;
+      $("explore-empty-title").textContent = busy ? "Finding your next record…" : loadError ? "The collection is taking a moment." : items.length ? "No matching records." : "Your next record starts here.";
       $("explore-empty-copy").textContent = loadError || (items.length ? "Try another artist, title or collection." : "Connect your Spotify library in Settings. Albums from artists you play will appear here as you listen.");
-      if(section==="made_for_you"&&!filtered.length&&!loading&&!loadError) {
+      if(section==="made_for_you"&&!filtered.length&&!busy&&!loadError) {
         $("explore-empty-title").textContent=personalStatus?.status==="link_required"?"Connect the account you’re listening with.":"Bring your Spotify mixes along.";
         $("explore-empty-copy").textContent=personalStatus?.message||"Save your weekly playlists and mixes in Spotify, then refresh.";
         $("explore-retry").hidden=false;$("explore-retry").disabled=false;$("explore-retry").textContent="Refresh playlists";
@@ -425,7 +426,10 @@
           if(!acceptLibraryProfile(data,profileRevision) || epoch!==libraryEpoch) return;
           if(bridge.getProfile) libraryProfileEpoch=data.profile_epoch;
           if(!Array.isArray(data.sections)) throw new Error("The collection couldn't be read. Please try again.");
-          if(data.building) {refreshTimer=setTimeout(()=>{refreshTimer=null;refreshLibrary();},3000);return;}
+          // A rebuild still carries the last collection. Show it, and check back
+          // soon; with nothing to show yet, keep looking rather than ask to connect.
+          building=data.building===true;
+          if(building) {refreshTimer=setTimeout(()=>{refreshTimer=null;refreshLibrary();},3000);if(!data.sections.length)return;}
           if(JSON.stringify(personalStatus)!==JSON.stringify(data.made_for_you||null))needsRender=true;
           personalStatus=data.made_for_you||null;
           const next=buildLibraryItems(data), fingerprint=JSON.stringify(next);
@@ -665,10 +669,20 @@
       $("controls-play").textContent=state.isPlaying ? "Ⅱ Pause" : "▶ Play";
       ["controls-play","controls-next","controls-previous","controls-tracks","controls-seek"].forEach(id=>$(id).disabled=!state.trackId || controlPending);
       for(const [id,value] of [["volume",state.volume],["brightness",state.brightness]]) {
-        if(document.activeElement!==$("controls-"+id)) $("controls-"+id).value=Math.round(value);
+        if(!sliderHeld("controls-"+id)) $("controls-"+id).value=Math.round(value);
         $("controls-"+id+"-value").textContent=Math.round($("controls-"+id).value)+"%";
       }
-      if(document.activeElement!==$("controls-seek")) {$("controls-seek").value=Math.round((state.position || 0)/Math.max(1,state.durationMs)*1000);$("controls-position").textContent=formatTime(state.position);}
+      if(!sliderHeld("controls-seek")) {$("controls-seek").value=Math.round((state.position || 0)/Math.max(1,state.durationMs)*1000);$("controls-position").textContent=formatTime(state.position);}
+    }
+
+    // Focus stays on a slider after it is let go, so it can't say whether a
+    // finger is still on it.
+    const sliderHolds={};
+    function sliderHeld(id) {return performance.now()<(sliderHolds[id]||0);}
+    for(const id of ["controls-volume","controls-brightness","controls-seek"]) {
+      const slider=$(id),settle=()=>{sliderHolds[id]=performance.now()+1500;};
+      slider.addEventListener("pointerdown",()=>{sliderHolds[id]=Infinity;});
+      for(const type of ["pointerup","pointercancel","keydown","change"])slider.addEventListener(type,settle);
     }
 
     async function checkBacklight() {
@@ -852,6 +866,8 @@
         else if(!event.shiftKey && document.activeElement===last){event.preventDefault();first.focus();}
       });
     }
-    return {openRecords:()=>show("explore"),openControls:()=>show("controls"),close,isOpen,invalidateProfile};
+    // The player's inactivity timeout; a play or queue request finishes first.
+    function closeIfIdle() {if(mode && !playPending && !controlPending)close(false);}
+    return {openRecords:()=>show("explore"),openControls:()=>show("controls"),close,closeIfIdle,isOpen,invalidateProfile};
   };
 })(typeof window !== "undefined" ? window : null);

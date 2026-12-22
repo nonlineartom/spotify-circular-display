@@ -260,14 +260,6 @@ def test_renderer_escapes_single_path_directives_for_systemd(tmp_path):
     assert "PathChanged=/home/pi/My\\x20Display/config.json" in path_unit
 
 
-def test_watchdog_initial_sample_does_not_restart_receiver():
-    source = (ROOT / "network_watchdog.sh").read_text()
-    assert 'initial network state=$network_state; no boot-time restart performed' in source
-    assert 'observed" != "$network_state' in source
-    assert 'systemctl restart spotify-display' not in source
-    assert "pkill -f" not in source
-
-
 def test_graphical_launcher_waits_for_web_readiness_not_receiver_health():
     source = (ROOT / "display-launch.sh").read_text()
     assert '"${SPOTIFY_DISPLAY_URL}/api/info"' in source
@@ -651,8 +643,14 @@ def test_mdns_device_names_are_accepted_in_config():
     assert [d["pixel_count"] for d in devices] == [46, 162]
 
 
-def run_watchdog(tmp_path, *, active=(), failed=(), marker=False):
-    """Run the real watchdog loop against stubbed system commands."""
+def run_watchdog(tmp_path, *, active=(), failed=(), marker=False, ticks=8,
+                 dns_down=(), wifi_state="100 (connected)", gateway=True, session=True,
+                 web="answers", **settings):
+    """Run the real watchdog loop against stubbed system commands.
+
+    dns_down lists the loop numbers (0 also covers the start-up probe) in which
+    Spotify's hosts do not resolve.
+    """
     commands = tmp_path / "bin"
     commands.mkdir()
     calls, swap = tmp_path / "calls", tmp_path / "marker"
@@ -660,23 +658,47 @@ def run_watchdog(tmp_path, *, active=(), failed=(), marker=False):
     if marker:
         swap.touch()
     stubs = {
-        "ip": 'echo "1.1.1.1 dev wlan0"',
-        "getent": "exit 0",
+        "ip": """
+case "$*" in
+  "route get"*) echo "1.1.1.1 dev wlan0";;
+  "route show default") echo "default via 192.0.2.1 dev wlan0";;
+  "-4 route show default dev wlan0") echo "default via 192.0.2.1 proto dhcp";;
+esac""",
+        "getent": f"""
+case " {' '.join(map(str, dns_down))} " in
+  *" $(wc -l < "{tmp_path}/ticks" | tr -d ' ') "*) exit 2;;
+esac""",
+        "ping": f"exit {0 if gateway else 1}",
+        "nmcli": f"""
+case "$*" in
+  *"device status") echo "wlan0:wifi";;
+  "-g GENERAL.STATE device show wlan0") echo "{wifi_state}";;
+  *"device connect wlan0") echo "wifi connect" >> "{calls}";;
+esac""",
+        "ss": 'echo "users:((pid=42,fd=9))"' if session else "exit 0",
+        "curl": "case \"$*\" in */api/info) exit %d;; esac"
+                % {"answers": 0, "hangs": 28}[web],
+        "pkill": "exit 1",
         "timeout": 'shift; exec "$@"',
         "systemctl": f"""
 case "$1" in
   is-active) case " {' '.join(active)} " in *" $3 "*) exit 0;; esac; exit 3;;
   is-failed) case " {' '.join(failed)} " in *" $3 "*) exit 0;; esac; exit 1;;
+  show) echo 42;;
+  list-unit-files) echo "$2 enabled";;
   start|restart|reset-failed) echo "$1 $2" >> "{calls}";;
 esac""",
-        # Each tick is one loop; stop the script after eight of them.
-        "sleep": f'echo x >> "{tmp_path}/ticks"; [ "$(wc -l < "{tmp_path}/ticks")" -lt 8 ] || kill "$PPID"',
+        # Each tick is one loop; stop the script after the last of them.
+        "sleep": f'echo x >> "{tmp_path}/ticks"; [ "$(wc -l < "{tmp_path}/ticks")" -lt {ticks} ] || kill "$PPID"',
     }
+    (tmp_path / "ticks").write_text("")
     for name, body in stubs.items():
         (commands / name).write_text("#!/bin/bash\n" + body + "\n")
         (commands / name).chmod(0o755)
     subprocess.run(["bash", str(ROOT / "network_watchdog.sh")], timeout=30, capture_output=True,
-                   env={"PATH": f"{commands}:/usr/bin:/bin", "SWAP_MARKER": str(swap)})
+                   env={"PATH": f"{commands}:/usr/bin:/bin", "SWAP_MARKER": str(swap),
+                        "SPOTIFY_STATE_FILE": str(tmp_path / "state.json")}
+                   | {name: str(value) for name, value in settings.items()})
     return calls.read_text().split("\n")[:-1], swap.exists()
 
 
@@ -698,3 +720,81 @@ def test_watchdog_leaves_deliberate_stops_and_the_fallback_alone(tmp_path):
     other = tmp_path / "fallback"
     other.mkdir()
     assert run_watchdog(other, active=["raspotify.service"], failed=[GO])[0] == []
+
+
+DISPLAY = "spotify-display.service"
+
+
+def test_watchdog_does_nothing_while_everything_is_healthy(tmp_path):
+    assert run_watchdog(tmp_path, active=[GO, DISPLAY])[0] == []
+
+
+def test_dns_outage_leaves_a_working_wifi_link_alone(tmp_path):
+    calls, _ = run_watchdog(tmp_path, active=[GO], dns_down=range(20), ticks=12)
+    assert calls == []
+
+
+def test_disconnected_wifi_is_retried_on_every_failed_check(tmp_path):
+    calls, _ = run_watchdog(tmp_path, active=[GO], dns_down=range(20), ticks=5,
+                            wifi_state="30 (disconnected)", gateway=False)
+    assert calls == ["wifi connect"] * 5
+
+
+def test_associated_wifi_with_a_silent_gateway_is_reconnected_with_backoff(tmp_path):
+    calls, _ = run_watchdog(tmp_path, active=[GO], dns_down=range(20), ticks=2, gateway=False)
+    assert calls == []
+    sustained = tmp_path / "sustained"
+    sustained.mkdir()
+    calls, _ = run_watchdog(sustained, active=[GO], dns_down=range(20), ticks=12, gateway=False)
+    assert calls == ["wifi connect"]
+
+
+def test_receiver_that_kept_its_session_survives_a_dns_outage(tmp_path):
+    calls, _ = run_watchdog(tmp_path, active=[GO], dns_down=[1, 2, 3], ticks=14)
+    assert calls == []
+
+
+def test_receiver_without_a_session_restarts_after_the_outage_grace(tmp_path):
+    # Recovery is confirmed in loop 5; two more checks of grace follow it.
+    for ticks, expected in ((7, []), (8, [f"restart {GO}"])):
+        case = tmp_path / str(ticks)
+        case.mkdir()
+        calls, _ = run_watchdog(case, active=[GO], dns_down=[1, 2, 3], ticks=ticks, session=False)
+        assert calls == expected
+
+
+def test_hung_web_server_is_restarted_once_per_interval(tmp_path):
+    calls, _ = run_watchdog(tmp_path, active=[GO, DISPLAY], web="hangs", ticks=4,
+                            WEB_HANG_SAMPLES=4)
+    assert calls == []
+    sustained = tmp_path / "sustained"
+    sustained.mkdir()
+    calls, _ = run_watchdog(sustained, active=[GO, DISPLAY], web="hangs", ticks=12,
+                            WEB_HANG_SAMPLES=4)
+    assert calls == [f"restart {DISPLAY}"]
+
+
+def test_stopped_web_server_is_never_started(tmp_path):
+    assert run_watchdog(tmp_path, active=[GO], web="hangs", ticks=12,
+                        WEB_HANG_SAMPLES=4)[0] == []
+
+
+@pytest.mark.parametrize("backend", [
+    "raise OSError(30, 'Read-only file system')",
+    """
+BCM = IN = PUD_UP = FALLING = 0
+setwarnings = setmode = cleanup = lambda *_: None
+
+def setup(*_args, **_kwargs):
+    raise OSError(30, 'Read-only file system')
+""",
+], ids=["on import", "on setup"])
+def test_button_service_reports_an_unwritable_gpio_pipe(tmp_path, backend):
+    (tmp_path / "RPi").mkdir()
+    (tmp_path / "RPi" / "__init__.py").write_text("")
+    (tmp_path / "RPi" / "GPIO.py").write_text(backend)
+    result = subprocess.run([os.sys.executable, str(ROOT / "gpio_buttons.py")], text=True,
+                            capture_output=True, env=os.environ | {"PYTHONPATH": str(tmp_path)})
+    assert result.returncode == 1
+    assert "Read-only file system" in result.stderr
+    assert "Traceback" not in result.stderr

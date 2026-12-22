@@ -559,11 +559,11 @@ def test_failed_current_artwork_commits_neutral_without_losing_retry_url():
         'function commitArtworkBundle(url, palette) { commits.push([url, palette]); }',
         _js_function("artworkRequestIsCurrent"),
         _js_function("failArtworkBundle"),
-        'if (!failArtworkBundle(7, "track-7", state.artUrl)) throw new Error("current failure ignored");',
+        'if (!failArtworkBundle(7, state.artUrl)) throw new Error("current failure ignored");',
         'if (state.artUrl !== "https://cdn.example/art?x=1&sig=abc") throw new Error("desired URL lost");',
         'if (commits.length !== 1 || commits[0][0] !== NEUTRAL_ART_URL || commits[0][1] !== null) throw new Error("neutral not committed");',
         'if (!(artworkLoadFailedAt > 0)) throw new Error("retry timestamp missing");',
-        'if (failArtworkBundle(6, "track-7", state.artUrl)) throw new Error("stale failure committed");',
+        'if (failArtworkBundle(6, state.artUrl)) throw new Error("stale failure committed");',
         'if (commits.length !== 1) throw new Error("stale request changed artwork");',
     ))
     _run_node(source)
@@ -571,7 +571,7 @@ def test_failed_current_artwork_commits_neutral_without_losing_retry_url():
     load = INDEX.split("async function loadArtworkBundle", 1)[1].split(
         "function setTrackTitle", 1
     )[0]
-    assert "failArtworkBundle(epoch, playbackKey, url)" in load
+    assert "failArtworkBundle(epoch, url)" in load
 
 
 def test_css_url_serialization_preserves_ampersands_and_quotes_at_runtime():
@@ -656,3 +656,65 @@ def test_kiosk_pages_always_offer_a_way_back_to_the_player():
     owner = (ROOT / "static" / "owner.js").read_text(encoding="utf-8")
     assert "const onDisplay = !!overview.local_kiosk;" in owner
     assert '$("pairing-open").hidden = onDisplay;' in owner
+
+
+_PLATTER = "\n".join((
+    "const REDUCED_MOTION = false, SPIN_RAMP = 4000;let clock = 1000;const performance = {now:() => clock};",
+    "let spinTarget = 1, spinSpeed = 1, spinStartSpeed = 1, spinStartTime = 0, returningToZero = false;",
+    "let currentAngle = 200, browseStartAngle = 0, browseTargetAngle = 0, browseTimer = null;",
+    "function scheduleAnimation() {} function updateShelf() {} function armBrowseTimeout() {}",
+    "const list = {add(){},remove(){}}, viewport = {classList:list}, shelf = {classList:list};",
+    "const state = {trackId:'t',isPlaying:true,isBuffering:false,stale:false,browsing:false};",
+))
+
+
+def test_leaving_the_shelf_does_not_restart_the_motor_while_music_plays():
+    _run_node("\n".join((
+        _PLATTER,
+        *(_js_function(name) for name in ("platterRunning", "resumePlatter", "setSpinTarget",
+                                          "enterBrowse", "exitBrowse")),
+        "enterBrowse();exitBrowse();",
+        "if (spinSpeed !== 1 || spinTarget !== 1) throw new Error('the record spun up again');",
+        "enterBrowse();state.isPlaying = false;state.isBuffering = true;exitBrowse();",
+        "if (spinSpeed !== 1) throw new Error('buffering is not a stop');",
+        "enterBrowse();state.isBuffering = false;exitBrowse();",
+        "if (spinSpeed !== 0 || spinTarget !== 0) throw new Error('paused music must stay still');",
+        "state.isPlaying = true;setSpinTarget(1);",
+        "if (spinSpeed !== 0 || spinTarget !== 1) throw new Error('a real start keeps the motor ramp');",
+    )))
+
+
+def test_animation_clock_keeps_the_time_spent_drawing():
+    _run_node("\n".join((
+        "let clock = 1000, lastFrameTime = 1000, animationRaf = null, animationWakeTimer = null;",
+        "const performance = {now:() => clock};let screenDimmed = false;",
+        "function requestAnimationFrame() {return 1;} function animate() {} function animationNeedsFullRate() {return true;}",
+        _js_function("scheduleAnimation"),
+        "clock = 1009;scheduleAnimation();",
+        "if (lastFrameTime !== 1000) throw new Error('drawing time was dropped');",
+        "animationRaf = null;clock = 9000;scheduleAnimation(true);",
+        "if (lastFrameTime !== 9000) throw new Error('a parked loop must not jump');",
+    )))
+
+
+def test_skipping_within_an_album_keeps_the_cover_that_is_still_loading():
+    _run_node("\n".join((
+        "let artworkEpoch = 3;const commits = [];",
+        "const state = {playbackKey:'first', artUrl:'cover'};",
+        "function commitArtworkBundle(url) {commits.push(url);}",
+        _js_function("artworkRequestIsCurrent"), _js_function("stageArtworkBundle"),
+        "state.playbackKey = 'second';stageArtworkBundle('cover', null, 3);",
+        "if (commits.length !== 1) throw new Error('the shared cover was discarded');",
+        "state.artUrl = 'other';stageArtworkBundle('cover', null, 3);",
+        "if (commits.length !== 1) throw new Error('an old cover replaced a new one');",
+    )))
+
+
+def test_screen_does_not_dim_until_the_music_has_been_off_for_a_while():
+    _run_node("\n".join((
+        "let lastInteractionAt = 0, lastPlayingAt = 600000;",
+        _js_function("lastAwakeAt"),
+        "if (lastAwakeAt() !== 600000) throw new Error('playback must hold the dim clock');",
+        "lastInteractionAt = 700000;if (lastAwakeAt() !== 700000) throw new Error('touch must hold it too');",
+    )))
+    assert "now - lastAwakeAt() >= DIM_DELAY" in _js_function("animate")

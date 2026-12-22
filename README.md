@@ -24,8 +24,8 @@ the last account that authorized the display.
 
 - A visible **Explore music** entry with a draggable, zoomable cover mosaic,
   an optional grid, collection filters, search and album track selection.
-- **Discover** puts more albums from recently played artists first, alongside
-  house picks and your own collection. Opening a record never interrupts playback.
+- **Discover** puts more albums from artists you've recently played first,
+  alongside house picks and your own collection. Opening a record never interrupts playback.
 - A **Controls** drawer for transport, seek, volume, brightness and album tracks,
   plus an owner page for Spotify pairing, lighting and device health.
 - Delta-time 33⅓/45 RPM rotation with four-second motor ramps, artwork flips,
@@ -86,7 +86,9 @@ Reduced Motion keeps covers equally sized and removes coasting. See
 [motion research and implementation notes](docs/WATCH_GRID_MOTION.md).
 
 **Discover** brings deeper cuts from artists you've played to the front, then
-house picks and recent listens. **Albums**, **Playlists** and **All records**
+house picks and recent listens. Recent listens and deeper cuts appear only for a
+linked household account, from that account's own plays on this display; guests
+and unlinked listeners are never recorded. **Albums**, **Playlists** and **All records**
 keep familiar music easy to find (**All** shows everything). Search matches titles and artists within the
 selected collection. **Pick for me** opens a suggestion for inspection; it does
 not start music automatically.
@@ -106,8 +108,8 @@ No physical keyboard is needed. Search also matches unaccented spellings such as
 
 Use **Play album / Play playlist** to start a collection, or choose an individual
 track from an album. Playlist track browsing remains in Spotify. Discovery uses
-the existing shared library and recent listening history; this is not a general
-Spotify catalogue search.
+the shared collection and, for a linked household account, its own listening
+history on this display; this is not a general Spotify catalogue search.
 
 ## Architecture
 
@@ -138,7 +140,9 @@ The project is a home-LAN appliance, not an Internet-facing service.
   diagnostics require the loopback kiosk or owner authorization.
 - A remote owner can authenticate with `Authorization: Bearer`,
   `X-Owner-Token`, or `POST /api/auth/owner` when `OWNER_TOKEN` or
-  `security.owner_token` is configured.
+  `security.owner_token` is configured. Once `public_base_url` is HTTPS, signing
+  in to `/owner` over plain http from another device is refused, because browsers
+  discard the secure cookie. Use Settings on the display itself.
 - Browser mutations enforce same-origin checks and bounded rate limits.
 - Do not port-forward the Flask/Waitress port. Use HTTPS and one configured
   public origin for any remote OAuth callback.
@@ -197,8 +201,9 @@ full release gate can run on the appliance; they consume disk only and are not
 loaded by production services. Omit it for a minimal install after an already
 validated release. By default setup installs and enables candidate units but
 does not reboot or stop the running receiver/kiosk. On an existing appliance,
-use `STAGED_INSTALL=1`: it preserves service enablement, graphical-session
-links, Wi-Fi settings and display power policy until the documented cutover.
+use `STAGED_INSTALL=1`: it collects the candidate receiver and units in
+`build/staged-install/` and leaves the live ones, service enablement, Wi-Fi
+settings and display power policy alone until the documented cutover.
 
 ### 3. Validate before reboot/cutover
 
@@ -244,7 +249,8 @@ DISPLAY_BACKEND=pygame ./setup.sh      # lightweight renderer
 DISPLAY_PORT=5050 ./setup.sh           # non-default HTTP port
 TOUCH_ROTATION=0 ./setup.sh            # panel mounted opposite the default 180 degrees
 INSTALL_TEST_DEPS=1 ./setup.sh         # pytest + Node release gate
-STAGED_INSTALL=1 ./setup.sh            # preserve live service/host policy state
+STAGED_INSTALL=1 ./setup.sh            # stage files only; live services untouched
+DATA_DIR=/home/pi/spotify-display-data ./setup.sh  # keep records and House picks across releases
 ```
 
 The known `0712:000a` Waveshare controller reports both touch axes opposite the
@@ -271,9 +277,9 @@ private operator acceptance notes.
 | `spotify-display.service` | Waitress/Flask API and web assets |
 | `spotify-kiosk.service` | Chromium graphical user service |
 | `spotify-pygame.service` | Alternative graphical user service |
-| `spotify-network-watchdog.service` | Debounced link recovery |
+| `spotify-network-watchdog.service` | Debounced link, receiver and web-server recovery |
 | `spotify-wled.path` | Activates WLED when configuration changes |
-| `spotify-wled.service` | Optional LED renderer |
+| `spotify-wled.service` | Optional LED renderer; exits at once while WLED is off |
 | `spotify-buttons.service` | Optional non-root Pi 5 GPIO handler |
 
 Common diagnostics:
@@ -369,15 +375,18 @@ falls back to House picks until it is linked again.
 The last authenticated receiver session remains selected while playback is
 stopped so its listener can choose the next record from the crate. For a shared
 venue, use explicit guest links for visitors and disconnect household profiles
-that should no longer remain available; receiver outage, session disconnect or
-invalid identity clears to House picks immediately.
+that should no longer remain available. A brief receiver stall (about six
+seconds) keeps the current listener. After a longer outage or a session
+disconnect, the idle shelf deliberately shows the household member who listened
+last, or the most recently linked one after a restart. Guest libraries are never
+shown this way.
 
 The TLS reverse proxy **must** preserve the public Host header (for nginx,
 `proxy_set_header Host $host`) and should allow only `/pair/`, `/join`,
 `/login`, `/callback` and `/connect` for the phone flow. Do not proxy `/api/`
 unless remote administration is a deliberate, separately tested choice: a
-proxy that sends its backend Host as `127.0.0.1` is indistinguishable from the
-trusted local kiosk. Verify the public origin returns 401 or 404—not 200—for
+proxy that sends its backend Host as `127.0.0.1` without any `X-Forwarded-*`,
+`Forwarded` or `Via` header is indistinguishable from the trusted local kiosk. Verify the public origin returns 401 or 404—not 200—for
 `/api/auth/status` without an owner token.
 
 An auditable LAN-only nginx implementation is included at

@@ -36,6 +36,7 @@ from tempfile import NamedTemporaryFile
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import ProtocolError, ReadTimeoutError
 from flask import (
     Flask,
     Response,
@@ -45,7 +46,6 @@ from flask import (
     render_template,
     request,
     session,
-    stream_with_context,
 )
 
 from backlight import BacklightController
@@ -205,14 +205,15 @@ _album_tracks_cache = BoundedTTLCache(512, 12 * 60 * 60)
 _uri_image_cache = BoundedTTLCache(1024, 24 * 60 * 60)
 _uri_image_failed = BoundedTTLCache(1024, 10 * 60)
 _artist_albums_cache = BoundedTTLCache(512, 6 * 60 * 60)
-_recent_spins = {"loaded": False, "items": []}  # newest first
+_recent_spins = {"loaded": False, "accounts": {}}  # account id -> newest first
 _recent_spins_lock = threading.Lock()
 _recent_spins_dirty = False
 _recent_spins_flusher_started = False
 # Spin writes are batched: in-memory updates land immediately, the SD card
-# sees at most one atomic write per interval plus one at shutdown.
-RECENT_SPINS_FLUSH_INTERVAL_SECONDS = 30
-_last_spin_album = None
+# sees at most one atomic write per interval plus one at shutdown or disconnect.
+RECENT_SPINS_FLUSH_INTERVAL_SECONDS = 5 * 60
+MAX_RECENT_SPINS = 40
+_last_spin_key = None  # (profile epoch, track id) already handled by the monitor
 _crate_cache = {"built_at": 0, "payload": None}  # generic/legacy test alias
 _crate_caches = {"generic": _crate_cache}
 _crate_build_lock = threading.RLock()
@@ -269,6 +270,11 @@ _pairing_lock = threading.Lock()
 # service process cannot accidentally bind after restart.
 _receiver_identity_lock = threading.RLock()
 _receiver_identity = {"alias": None, "epoch": secrets.token_urlsafe(18), "active": False}
+# One slow /status reply is routine on a swapping Pi; only continuous failure
+# for this long counts as an outage.
+RECEIVER_OUTAGE_GRACE_SECONDS = 6
+_receiver_failing_since = None  # time.monotonic() of the first failure in a row
+_last_household_account_id = None
 _legacy_migration_attempts = BoundedTTLCache(32, 5 * 60)
 _profile_prune_lock = threading.Lock()
 _profile_prune_next = 0.0
@@ -287,11 +293,14 @@ _event_signal = {
     "active": False,
     "track_id": None,
     "is_playing": False,
+    "is_buffering": False,
     "profile_state": "no_receiver",
     "profile_epoch": _receiver_identity["epoch"],
     "receiver_available": False,
 }
-_event_clients = 0
+_event_streams = {}  # open stream token -> True for the kiosk, oldest first
+# Each open stream holds a Waitress thread (serve.sh starts 10). One slot is
+# always kept for the kiosk, so other browsers get at most this minus one.
 MAX_SSE_CLIENTS = max(1, min(int(os.environ.get("MAX_SSE_CLIENTS", "2")), 8))
 # Hard cap on one stream's lifetime: EventSource auto-reconnects, so ending
 # the generator guarantees a half-dead socket can never pin a slot forever.
@@ -566,13 +575,16 @@ def _grant_reauthorization_due(profile, now=None):
 
 
 def _last_household_profile(store):
-    """Most recently authenticated household grant, if any.
+    """The household member who listened last, else the newest household link.
 
     Owner preference: while the receiver has no session at all, the idle shelf
     keeps the last household user's crates indefinitely instead of reverting
     to House picks. Guest grants never persist this way, and an active but
     unknown listener still gets House picks only.
     """
+    last = store["profiles"].get(_last_household_account_id)
+    if last and last.get("kind") == "household":
+        return dict(last)
     best = None
     for profile in store["profiles"].values():
         if profile.get("kind") != "household":
@@ -1081,72 +1093,124 @@ def queue_track_enrichment(track_id):
     threading.Thread(target=_job, daemon=True).start()
 
 
+def _clean_spin_entries(raw_items):
+    items = []
+    for entry in raw_items if isinstance(raw_items, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        uri = entry.get("uri")
+        if not isinstance(uri, str) or not uri.startswith("spotify:"):
+            continue
+        safe = dict(entry)
+        artist_ids = safe.get("artist_ids")
+        safe["artist_ids"] = (
+            [artist_id for artist_id in artist_ids if isinstance(artist_id, str) and artist_id]
+            if isinstance(artist_ids, list) else []
+        )
+        items.append(safe)
+        if len(items) >= MAX_RECENT_SPINS:
+            break
+    return items
+
+
 def _load_recent_spins():
-    with _recent_spins_lock:
-        if _recent_spins["loaded"]:
-            return
-        try:
-            with open(RECENT_SPINS_FILE, "r") as f:
-                data = json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
-            data = {}
-        raw_items = data.get("items") if isinstance(data, dict) else []
-        if not isinstance(raw_items, list):
-            raw_items = []
-        items = []
-        for entry in raw_items:
-            if not isinstance(entry, dict):
-                continue
-            uri = entry.get("uri")
-            if not isinstance(uri, str) or not uri.startswith("spotify:"):
-                continue
-            safe = dict(entry)
-            safe["uri"] = uri
-            artist_ids = safe.get("artist_ids")
-            safe["artist_ids"] = (
-                [artist_id for artist_id in artist_ids if isinstance(artist_id, str) and artist_id]
-                if isinstance(artist_ids, list) else []
-            )
-            items.append(safe)
-        _recent_spins["items"] = items[:40]
-        _recent_spins["loaded"] = True
+    """Load per-account history. Call with _recent_spins_lock held.
 
-
-def record_spin(item, cached_album):
-    """Remember an album the display has played — the 'Recently spun' crate.
-
-    Called from the now-playing path once enrichment metadata is cached, so
-    it never adds latency. Local-first: persists to a gitignored JSON file.
+    Files from before profiles hold one unattributed list. It could belong to
+    any past listener, so it is ignored and replaced by the next write.
     """
-    global _last_spin_album
-    album_id = cached_album.get("id")
-    if not album_id or album_id == _last_spin_album:
+    if _recent_spins["loaded"]:
         return
-    _last_spin_album = album_id
+    try:
+        with open(RECENT_SPINS_FILE, "r") as f:
+            data = json.load(f)
+    except (FileNotFoundError, ValueError, OSError):
+        data = {}
+    raw_accounts = data.get("accounts") if isinstance(data, dict) else None
+    accounts = {}
+    for account_id, raw_items in (raw_accounts.items() if isinstance(raw_accounts, dict) else ()):
+        items = _clean_spin_entries(raw_items)
+        if normalize_identifier(account_id) and items:
+            accounts[account_id] = items
+    _recent_spins["accounts"] = accounts
+    _recent_spins["loaded"] = True
+
+
+def _keeps_spin_history(account_id):
+    profile = _profile_by_id(account_id)
+    return bool(profile and profile.get("kind") == "household" and not _grant_is_expired(profile))
+
+
+def record_spin(account_id, item, cached_track):
+    """Remember an album this household member played — 'Recently spun'."""
+    global _recent_spins_dirty
+    cached_album = cached_track.get("album") or {}
+    album_id = cached_album.get("id")
+    if not album_id:
+        return
 
     album = item.get("album") or {}
-    images = album.get("images") or []
-    artists = item.get("artists") or []
     entry = {
         "id": f"spin-{album_id}",
         "uri": f"spotify:album:{album_id}",
-        "title": album.get("name", ""),
-        "subtitle": ", ".join(a.get("name", "") for a in artists if a.get("name")),
-        "image": images[0].get("url", "") if images else "",
+        "title": album.get("name") or cached_album.get("name") or "Album",
+        "subtitle": ", ".join(a.get("name", "") for a in (item.get("artists") or []) if a.get("name")),
+        "image": _first_image_url(album.get("images")) or _first_image_url(cached_album.get("images")),
         "accent": "#d8b96a",
         "type": "album",
-        "artist_ids": [a.get("id") for a in (cached_album.get("artists") or []) if a.get("id")],
+        "artist_ids": [a.get("id") for a in (cached_track.get("artists") or []) if a.get("id")],
         "ts": time.time(),
     }
 
-    global _recent_spins_dirty
-    _load_recent_spins()
     with _recent_spins_lock:
-        items = [e for e in _recent_spins["items"] if e.get("uri") != entry["uri"]]
-        items.insert(0, entry)
-        _recent_spins["items"] = items[:40]
+        # Checked under the lock so a disconnect cannot be followed by a late
+        # write that brings the forgotten history back.
+        if not _keeps_spin_history(account_id):
+            return
+        _load_recent_spins()
+        previous = _recent_spins["accounts"].get(account_id, [])
+        if previous and previous[0].get("uri") == entry["uri"]:
+            return
+        items = [entry] + [e for e in previous if e.get("uri") != entry["uri"]]
+        _recent_spins["accounts"][account_id] = items[:MAX_RECENT_SPINS]
         _recent_spins_dirty = True
     _ensure_recent_spins_flusher()
+
+
+def _record_current_spin(state, epoch_before_read):
+    """Attribute the playing album to the listener who is playing it.
+
+    The epoch taken before the receiver was read must still be current: that
+    proves the state and the selected profile belong to the same listener.
+    """
+    global _last_spin_key
+    if not (state or {}).get("is_playing") or (state.get("source") or {}).get("backend") != "go-librespot":
+        return
+    item = state.get("item") or {}
+    key = (epoch_before_read, item.get("id"))
+    if key == _last_spin_key:
+        return
+    context = _receiver_context()
+    if context["profile_epoch"] != epoch_before_read:
+        return
+    if context.get("receiver_alias") and context.get("account_id"):
+        cached = _track_cache.get(item.get("id"))
+        if cached is None:
+            return  # the now-playing poll is still fetching metadata; try again
+        record_spin(context["account_id"], item, cached)
+    _last_spin_key = key
+
+
+def _forget_spins(account_id):
+    """Drop one account's history from memory and disk when its link goes."""
+    global _recent_spins_dirty
+    with _recent_spins_lock:
+        _load_recent_spins()
+        if _recent_spins["accounts"].pop(account_id, None) is None:
+            return
+        _recent_spins_dirty = True
+    _flush_recent_spins()
+    _ensure_recent_spins_flusher()  # retries if that write failed
 
 
 def _flush_recent_spins():
@@ -1156,7 +1220,7 @@ def _flush_recent_spins():
         if not _recent_spins_dirty:
             return
         try:
-            _atomic_write_json(RECENT_SPINS_FILE, {"items": _recent_spins["items"]})
+            _atomic_write_json(RECENT_SPINS_FILE, {"version": 2, "accounts": _recent_spins["accounts"]})
         except OSError as e:
             print(f"Could not persist recent spins: {e}")
             return
@@ -1202,10 +1266,13 @@ def _install_recent_spins_shutdown_flush():
 _install_recent_spins_shutdown_flush()
 
 
-def recent_spin_items():
-    _load_recent_spins()
+def recent_spin_items(account_id):
+    """One linked household account's history; nobody else's, and never a guest's."""
+    if not _keeps_spin_history(account_id):
+        return []
     with _recent_spins_lock:
-        return [dict(e) for e in _recent_spins["items"]]
+        _load_recent_spins()
+        return [dict(e) for e in _recent_spins["accounts"].get(account_id, [])]
 
 
 def _response_object_items(response):
@@ -1256,8 +1323,12 @@ def fetch_artist_albums(artist_id, fallback_artist_name=""):
             timeout=5,
         )
         if resp.status_code != 200:
-            _artist_albums_cache.set(artist_id, [], ttl=90)
-            return []
+            # Only a passing fault is a failed fetch; a refusal would otherwise
+            # keep the whole crate on its fast retry cycle.
+            transient = resp.status_code == 429 or resp.status_code >= 500
+            empty = _FailedFetch() if transient else []
+            _artist_albums_cache.set(artist_id, empty, ttl=90)
+            return empty
         items = []
         for a in _response_object_items(resp):
             images = a.get("images") if isinstance(a.get("images"), list) else []
@@ -1282,13 +1353,13 @@ def fetch_artist_albums(artist_id, fallback_artist_name=""):
         return items
     except requests.RequestException as e:
         print(f"Artist albums fetch failed for {artist_id}: {e}")
-        return []
+        return _FailedFetch()
 
 
-def deeper_cut_items():
-    """Discographies of recently spun artists, minus what's already in the
-    recent crate — dig deeper into the artists this house actually plays."""
-    spins = recent_spin_items()
+def deeper_cut_items(account_id):
+    """Discographies of the artists this account recently spun, minus what's
+    already in its recent crate."""
+    spins = recent_spin_items(account_id)
     seen_albums = {e["uri"] for e in spins}
     artist_ids = []
     for e in spins:
@@ -1300,22 +1371,34 @@ def deeper_cut_items():
 
     # Warm uncached artists in parallel — sequentially this was up to six
     # back-to-back API calls and the main source of slow crate builds.
-    uncached = [a for a in artist_ids[:6] if a not in _artist_albums_cache]
-    if uncached:
-        threads = [threading.Thread(target=fetch_artist_albums, args=(aid,)) for aid in uncached]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(timeout=6)
+    results = {}
 
-    items = []
+    def fetch(artist_id):
+        results[artist_id] = fetch_artist_albums(artist_id)
+
+    threads = []
     for aid in artist_ids[:6]:
-        for album in _artist_albums_cache.get(aid) or []:
+        cached = _artist_albums_cache.get(aid)
+        if cached is None:
+            threads.append(threading.Thread(target=fetch, args=(aid,), daemon=True))
+        else:
+            results[aid] = cached
+    for t in threads:
+        t.start()
+    deadline = time.monotonic() + 6
+    for t in threads:
+        t.join(timeout=max(0, deadline - time.monotonic()))
+
+    found = [results.get(aid, _FailedFetch()) for aid in artist_ids[:6]]
+    failed = any(isinstance(albums, _FailedFetch) for albums in found)
+    items = []
+    for albums in found:
+        for album in albums:
             if album["uri"] in seen_albums:
                 continue
             seen_albums.add(album["uri"])
             items.append(album)
-    return items[:24]
+    return _FailedFetch(items[:24]) if failed else items[:24]
 
 
 class _FailedFetch(list):
@@ -1332,9 +1415,10 @@ _CRATE_SOURCE_SECTIONS = {
     "vinyls": ("vinyls",),
     "saved": ("saved",),
     "rotation": ("rotation",),
+    "deeper": ("deeper",),
     "house": ("house",),
 }
-_CRATE_SECTION_ORDER = ("made_for_you", "vinyls", "yours", "saved", "rotation", "house")
+_CRATE_SECTION_ORDER = ("made_for_you", "vinyls", "yours", "saved", "rotation", "recent", "deeper", "house")
 CRATE_FRESH_SECONDS = 120
 CRATE_FAILED_RETRY_SECONDS = 30
 
@@ -1405,6 +1489,7 @@ def _build_crate_payload(account_id=None, profile_epoch=None):
             ("rotation", lambda: fetch_top_albums(
                 limit=50, account_id=account_id, profile_epoch=profile_epoch
             )),
+            ("deeper", lambda: deeper_cut_items(account_id)),
         ]
     threads = [threading.Thread(target=grab, args=(key, fn)) for key, fn in sources]
     for t in threads:
@@ -1430,6 +1515,14 @@ def _build_crate_payload(account_id=None, profile_epoch=None):
         sections.append({"id": "saved", "title": "Your albums", "items": results["saved"]})
     if results.get("rotation"):
         sections.append({"id": "rotation", "title": "Your rotation", "items": results["rotation"]})
+    spins = [
+        {key: value for key, value in entry.items() if key not in ("artist_ids", "ts")}
+        for entry in (recent_spin_items(account_id) if account_id else [])
+    ]
+    if spins:
+        sections.append({"id": "recent", "title": "Recently spun", "items": spins})
+    if results.get("deeper"):
+        sections.append({"id": "deeper", "title": "Deeper cuts", "items": results["deeper"]})
     if results.get("house"):
         sections.append({"id": "house", "title": "House picks", "items": results["house"]})
     payload = {"sections": sections, "made_for_you": personal_status}
@@ -1901,9 +1994,11 @@ def spotify_uri_id(uri):
 
 def _observe_receiver_identity(alias, active=True):
     """Record a trusted go-librespot identity without exposing it to clients."""
+    global _receiver_failing_since
     alias = normalize_alias(alias) if active else None
     active = bool(active and alias)
     with _receiver_identity_lock:
+        _receiver_failing_since = None
         if (
             _receiver_identity["active"] != active
             or _receiver_identity["alias"] != alias
@@ -1914,6 +2009,27 @@ def _observe_receiver_identity(alias, active=True):
                 "epoch": secrets.token_urlsafe(18),
             })
         return dict(_receiver_identity)
+
+
+def _observe_receiver_failure(alias=None):
+    """Hold the last verified identity through a short run of unusable replies.
+
+    A different username in an otherwise malformed reply is still a definitive
+    handoff, so the previous listener's profile is dropped at once.
+    """
+    global _receiver_failing_since
+    alias = normalize_alias(alias)
+    with _receiver_identity_lock:
+        if _receiver_identity["active"]:
+            if alias and alias != _receiver_identity["alias"]:
+                _observe_receiver_identity(alias)
+                return
+            now = time.monotonic()
+            if _receiver_failing_since is None:
+                _receiver_failing_since = now
+            if now - _receiver_failing_since < RECEIVER_OUTAGE_GRACE_SECONDS:
+                return
+        _observe_receiver_identity(None, active=False)
 
 
 def _receiver_identity_snapshot():
@@ -1933,6 +2049,7 @@ def _bump_receiver_epoch(expected_epoch=None):
 
 
 def _receiver_context(config=None):
+    global _last_household_account_id
     if config is None:
         config = load_config()
     identity = _receiver_identity_snapshot()
@@ -1951,6 +2068,8 @@ def _receiver_context(config=None):
         base["profile_state"] = "unlinked"
         base["receiver_alias"] = identity["alias"]
         profile = profile_for_alias(_profile_store(config), identity["alias"])
+        if profile and profile.get("kind") == "household":
+            _last_household_account_id = profile["account_id"]
     else:
         profile = _last_household_profile(_profile_store(config))
     if not profile:
@@ -2001,15 +2120,15 @@ def _profile_epoch_matches(account_id, profile_epoch):
 def _receiver_binding_matches(binding, refresh=False):
     if not isinstance(binding, dict):
         return False
-    available = True
     if refresh:
-        available, _state = read_go_librespot_state()
+        # A slow reply keeps the held identity and epoch; a real change or a
+        # sustained outage rotates them, so the comparison below still fails.
+        read_go_librespot_state()
     current = _receiver_identity_snapshot()
     alias = normalize_alias(binding.get("receiver_alias"))
     epoch = binding.get("profile_epoch")
     return bool(
-        available
-        and current["active"]
+        current["active"]
         and isinstance(epoch, str)
         and hmac.compare_digest(str(current["epoch"]), epoch)
         and (alias is None or current["alias"] == alias)
@@ -2069,10 +2188,12 @@ def read_go_librespot_state():
     session, available is True and state is None, preventing stale fallback data
     from an old Raspotify state file from showing on the display.
     """
+    username = None
+
     def unavailable():
-        # Unknown receiver identity is not authorization. Rotate the epoch so
-        # browsers and in-flight private fetches fail closed immediately.
-        _observe_receiver_identity(None, active=False)
+        # Unknown receiver identity is not authorization. Once the short grace
+        # runs out this rotates the epoch, so private fetches fail closed.
+        _observe_receiver_failure(username)
         return False, None
 
     try:
@@ -2153,6 +2274,8 @@ def read_go_librespot_state():
 
     return True, {
         "is_playing": not bool(status.get("paused")) and not bool(status.get("buffering")),
+        # Lets the page tell a stalled stream from a deliberate pause.
+        "is_buffering": bool(status.get("buffering")) and not bool(status.get("paused")),
         "progress_ms": position,
         "item": {
             "id": track_id,
@@ -2243,6 +2366,7 @@ def read_raspotify_playback_state():
     # Build response matching Spotify /me/player shape
     return {
         "is_playing": is_playing,
+        "is_buffering": False,
         "progress_ms": position_ms,
         "item": {
             "id": track_info["id"],
@@ -2352,6 +2476,7 @@ def _persist_profile_grant(
     update_config(persist)
     for account_id in pruned_account_ids:
         _user_tokens.pop(account_id, None)
+        _forget_spins(account_id)
         _clear_user_caches(account_id)
     return profile
 
@@ -2399,6 +2524,7 @@ def _persist_bound_profile_grant(
 
     for account_id in pruned_account_ids:
         _user_tokens.pop(account_id, None)
+        _forget_spins(account_id)
         _clear_user_caches(account_id)
     return new_epoch
 
@@ -2515,6 +2641,7 @@ def _prune_expired_profiles(config=None):
     with _user_token_lock:
         for account_id, aliases in removed:
             _user_tokens.pop(account_id, None)
+            _forget_spins(account_id)
             _clear_user_caches(account_id)
             active_removed = active_removed or (
                 identity["active"] and identity["alias"] in aliases
@@ -2579,6 +2706,7 @@ def _remove_profile_grant(account_id, expected_refresh_token=None):
     update_config(clear)
     if removed["ok"]:
         _user_tokens.pop(account_id, None)
+        _forget_spins(account_id)
         _clear_user_caches(account_id)
     return removed["ok"]
 
@@ -2976,6 +3104,28 @@ def _request_uses_public_origin(public_base):
         return False
 
 
+COMMAND_UNCONFIRMED = "unconfirmed"
+QUEUE_UNCONFIRMED = "The player did not confirm in time. Check the queue in Spotify before adding this again."
+
+
+def _command_may_have_run(error):
+    """Whether the receiver may still act on a command it never answered.
+
+    A refused or timed-out connection never delivered it. A read timeout, or a
+    connection dropped after sending, leaves the outcome unknown, so the caller
+    must neither report failure nor send the command again another way.
+    """
+    cause = error.args[0] if error.args else None
+    return isinstance(error, requests.ReadTimeout) or isinstance(cause, (ProtocolError, ReadTimeoutError))
+
+
+def _command_response(msg, **extra):
+    """200 for an answered command, 202 for one the receiver never confirmed."""
+    if msg == COMMAND_UNCONFIRMED:
+        return jsonify({"status": COMMAND_UNCONFIRMED, **extra}), 202
+    return jsonify({"status": "ok", **extra})
+
+
 def control_playback_local(action):
     """Control playback through go-librespot's local API."""
     paths = {
@@ -2990,6 +3140,8 @@ def control_playback_local(action):
     try:
         resp = _http.post(f"{GO_LIBRESPOT_API_BASE}{path}", timeout=1.5)
     except requests.RequestException as e:
+        if _command_may_have_run(e):
+            return True, COMMAND_UNCONFIRMED
         return False, f"Local player API unavailable: {e}"
 
     if resp.status_code == 200:
@@ -3020,6 +3172,8 @@ def play_uri_local(uri, skip_to_uri=None):
             timeout=2.5,
         )
     except requests.RequestException as e:
+        if _command_may_have_run(e):
+            return True, COMMAND_UNCONFIRMED
         return False, f"Local player API unavailable: {e}"
 
     if resp.status_code == 200:
@@ -3176,6 +3330,14 @@ def _is_owner_request():
     if authorization.lower().startswith("bearer "):
         supplied = authorization[7:].strip()
     return bool(supplied) and hmac.compare_digest(str(supplied), str(expected))
+
+
+def _browser_would_drop_session_cookie():
+    if not app.config.get("SESSION_COOKIE_SECURE") or request.is_secure or _request_host_is_loopback():
+        return False
+    # Behind the TLS proxy the browser's own connection is https.
+    public_base = os.environ.get("PUBLIC_BASE_URL") or load_config().get("public_base_url")
+    return not (str(public_base).lower().startswith("https://") and _request_uses_public_origin(public_base))
 
 
 def owner_required(fn):
@@ -3393,6 +3555,92 @@ def secure_request_boundary():
             return jsonify({"error": "Too many requests"}), 429
 
 
+# Heading and next step for each way the phone flow can stop, keyed by the JSON
+# error's code/reason. Fixed text only: nothing from the request is echoed.
+_PHONE_MESSAGES = {
+    "link_used": (
+        "This link has already been used",
+        "Pairing links work once and last ten minutes. Use the new link on the display, "
+        "or ask the owner to make one.",
+    ),
+    "access_denied": (
+        "Nothing was linked",
+        "You cancelled on Spotify's page. If you change your mind, use the new link on the display.",
+    ),
+    "sign_in_expired": (
+        "That sign-in ran out of time",
+        "Use the new link on the display and sign in again within a few minutes.",
+    ),
+    "receiver_account_mismatch": (
+        "That is a different Spotify account",
+        "Sign in with the account that is playing on Pi Display. To link this one instead, "
+        "play something on Pi Display from it first, then use the new link on the display.",
+    ),
+    "profile_changed": (
+        "The listener changed",
+        "The account playing on Pi Display changed while you were signing in. Play something "
+        "from your account, then use the new link on the display.",
+    ),
+    "alias_collision": (
+        "This account is already linked another way",
+        "Ask the owner to open Settings on the display, disconnect the old link, and make a new link.",
+    ),
+    "profile_limit": (
+        "The display has no room for another account",
+        "Ask the owner to open Settings on the display and disconnect an account that is no longer used.",
+    ),
+    "rate_limited": (
+        "Too many tries",
+        "Wait a minute, then use the link on the display again.",
+    ),
+    "setup": (
+        "Phone linking needs attention",
+        "Ask the owner to check the Spotify and public address settings for this display. "
+        "You can still play music by choosing Pi Display in Spotify.",
+    ),
+    "upstream": (
+        "Spotify did not finish signing you in",
+        "Nothing was linked. Wait a moment, then use the new link on the display.",
+    ),
+}
+
+
+def _phone_message_key(response):
+    payload = response.get_json(silent=True)
+    payload = payload if isinstance(payload, dict) else {}
+    for name in ("code", "reason"):
+        key = payload.get(name)
+        if isinstance(key, str) and key in _PHONE_MESSAGES:
+            return key
+    if payload.get("code") == "receiver_unavailable":
+        return "profile_changed"
+    if response.status_code == 429:
+        return "rate_limited"
+    if getattr(g, "phone_setup_error", False):
+        return "setup"
+    if request.path == "/callback":
+        return "sign_in_expired" if response.status_code == 400 and "reason" not in payload else "upstream"
+    return "link_used" if response.status_code < 500 else "setup"  # /login without app credentials
+
+
+@app.after_request
+def phone_error_page(response):
+    """Show people on a phone a next step; API clients still get the JSON."""
+    if (
+        response.status_code < 400
+        or not (request.path in ("/join", "/login", "/callback") or request.path.startswith("/pair/"))
+        or "text/html" not in request.headers.get("Accept", "").lower()
+    ):
+        return response
+    title, message = _PHONE_MESSAGES[_phone_message_key(response)]
+    response.set_data(render_template(
+        "phone-message.html", title=title, message=message,
+        on_display=_backlight_request_is_trusted_local(),
+    ))
+    response.mimetype = "text/html"
+    return response
+
+
 @app.after_request
 def security_headers(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -3440,6 +3688,7 @@ def config_write_refused(error):
 
 @app.errorhandler(OAuthOriginError)
 def oauth_origin_error(error):
+    g.phone_setup_error = True
     payload = {"error": str(error)}
     if error.expected_url:
         payload["expected_url"] = error.expected_url
@@ -3472,6 +3721,14 @@ def owner_page():
 def connect():
     """Mobile-friendly page explaining how to connect to Pi Display."""
     return render_template("connect.html")
+
+
+def _guest_session_hours(config):
+    try:
+        hours = float(config.get("guest_session_hours", 12))
+    except (TypeError, ValueError):
+        hours = 12
+    return max(1, min(hours, 168))
 
 
 def _consume_pairing_token(token):
@@ -3509,7 +3766,11 @@ def join():
     token = request.args.get("pair", "")
     if token:
         return _consume_pairing_token(token)
-    return render_template("join.html")
+    pairing = session.get("oauth_pairing")
+    guest = isinstance(pairing, dict) and pairing.get("profile_kind", "guest") == "guest"
+    return render_template(
+        "join.html", guest=guest, guest_hours=f"{_guest_session_hours(load_config()):g}"
+    )
 
 
 @app.route("/login")
@@ -3648,11 +3909,7 @@ def callback():
         authorized_at = connected_at
         reauthorize_at = reauthorization_deadline(authorized_at)
         if guest:
-            try:
-                hours = float(config.get("guest_session_hours", 12))
-            except (TypeError, ValueError):
-                hours = 12
-            expires_at = connected_at + max(1, min(hours, 168)) * 60 * 60
+            expires_at = connected_at + _guest_session_hours(config) * 60 * 60
         else:
             expires_at = None
 
@@ -3705,6 +3962,8 @@ def callback():
             except (AliasCollisionError, ProfileLimitError) as error:
                 code = "alias_collision" if isinstance(error, AliasCollisionError) else "profile_limit"
                 return jsonify({"error": str(error), "code": code}), 409
+            if guest:
+                _forget_spins(identity["account_id"])  # a former household member
             _clear_user_caches(identity["account_id"])
             expiry = time.time() + _token_lifetime(data.get("expires_in"))
             grant_id = hashlib.sha256(refresh_token.encode()).hexdigest()
@@ -3747,6 +4006,14 @@ def owner_login():
     supplied = data.get("token", "")
     if not expected:
         return jsonify({"error": "Remote owner access is not configured"}), 503
+    if _browser_would_drop_session_cookie():
+        # Without this the correct token appears to work, then the page asks
+        # for it again: browsers discard Secure cookies set over plain http.
+        return jsonify({
+            "error": "This page can't stay signed in over plain http because this display uses secure "
+                     "sign-in cookies. Open Settings on the display's own screen instead.",
+            "code": "https_required",
+        }), 409
     if not supplied or not hmac.compare_digest(str(supplied), str(expected)):
         return jsonify({"error": "Invalid owner token"}), 401
     session.pop("owner", None)  # legacy boolean sessions are intentionally revoked
@@ -3878,7 +4145,7 @@ def owner_overview():
     if not available:
         receiver_label = "Receiver unavailable"
     elif playing:
-        receiver_label = "Playing on Pi Display" if playing.get("is_playing") else "Paused on Pi Display"
+        receiver_label = "Playing on Pi Display" if playing.get("is_playing") or playing.get("is_buffering") else "Paused on Pi Display"
     else:
         receiver_label = "Ready for Spotify Connect"
     return jsonify({
@@ -4129,7 +4396,7 @@ def control(action):
         return jsonify({"error": "Invalid action"}), 400
     ok, msg = control_playback(action)
     if ok:
-        return jsonify({"status": "ok"})
+        return _command_response(msg)
     status = 503 if "unavailable" in msg.lower() or "no active" in msg.lower() else 502
     return jsonify({"error": msg}), status
 
@@ -4154,6 +4421,8 @@ def control_seek():
             timeout=2.5,
         )
     except requests.RequestException as e:
+        if _command_may_have_run(e):
+            return _command_response(COMMAND_UNCONFIRMED, position_ms=position_ms)
         return jsonify({"error": f"Local player API unavailable: {e}"}), 503
     if resp.status_code in (200, 204):
         return jsonify({"status": "ok", "position_ms": position_ms})
@@ -4191,6 +4460,8 @@ def control_volume():
             timeout=2.5,
         )
     except requests.RequestException as e:
+        if _command_may_have_run(e):
+            return _command_response(COMMAND_UNCONFIRMED, percent=percent)
         return jsonify({"error": f"Local player API unavailable: {e}"}), 503
     if resp.status_code in (200, 204):
         return jsonify({"status": "ok", "percent": percent})
@@ -4453,7 +4724,7 @@ def _library_account_changed(generation):
 def _local_play_response(uri, track_uri=None):
     ok, msg = play_uri_local(uri, skip_to_uri=track_uri) if track_uri else play_uri_local(uri)
     if ok:
-        return jsonify({"status": "ok", **_public_profile_context()})
+        return _command_response(msg, **_public_profile_context())
     status = 503 if "unavailable" in msg.lower() or "not ready" in msg.lower() else 502
     return jsonify({"error": msg}), status
 
@@ -4600,13 +4871,13 @@ def library_queue():
                 failure = message
                 break
             queued += 1
-        if not queued:
+        if not queued and failure != QUEUE_UNCONFIRMED:
             return jsonify({"error": failure or "Nothing was queued", "queued": 0, "of": len(tracks)}), 503
         return jsonify({
             "status": "partial" if failure else "ok",
             "queued": queued, "of": len(tracks), "message": failure,
             **_public_profile_context(context),
-        })
+        }), 200 if queued else 202
     finally:
         _library_queue_lock.release()
 
@@ -4660,7 +4931,7 @@ def idle_play():
 
     ok, msg = play_uri_local(uri)
     if ok:
-        return jsonify({"status": "ok"})
+        return _command_response(msg)
     status = 503 if "unavailable" in msg.lower() or "not ready" in msg.lower() else 502
     return jsonify({"error": msg}), status
 
@@ -4712,7 +4983,7 @@ def album_play_track():
 
     ok, msg = play_uri_local(f"spotify:album:{album_id}", skip_to_uri=track_uri)
     if ok:
-        return jsonify({"status": "ok"})
+        return _command_response(msg)
     status = 503 if "unavailable" in msg.lower() or "not ready" in msg.lower() else 502
     return jsonify({"error": msg}), status
 
@@ -4789,7 +5060,7 @@ def artist_play():
         return jsonify({"error": "Track is not on that album"}), 400
     ok, msg = play_uri_local(uri, skip_to_uri=skip_to)
     if ok:
-        return jsonify({"status": "ok"})
+        return _command_response(msg)
     status = 503 if "unavailable" in msg.lower() or "not ready" in msg.lower() else 502
     return jsonify({"error": msg}), status
 
@@ -4803,6 +5074,8 @@ def _queue_uri_local(track_uri):
             timeout=1.5,
         )
     except requests.RequestException as e:
+        if _command_may_have_run(e):
+            return False, QUEUE_UNCONFIRMED
         return False, f"Local player API unavailable: {e}"
     if resp.status_code == 200:
         return True, "ok"
@@ -4847,6 +5120,8 @@ def control_queue():
             failure = msg  # partial stack: report what landed
             break
         queued += 1
+    if failure == QUEUE_UNCONFIRMED:
+        return _command_response(COMMAND_UNCONFIRMED, queued=queued, of=len(tracks), message=failure)
     if queued == 0:
         status = 503 if failure and "unavailable" in failure.lower() else 502
         return jsonify({"error": failure or "Nothing was queued"}), status
@@ -4871,6 +5146,7 @@ def _playback_event_signal(state, receiver_available=True):
         "active": bool(identity),
         "track_id": identity,
         "is_playing": bool((state or {}).get("is_playing", False)),
+        "is_buffering": bool((state or {}).get("is_buffering", False)),
         # The UI interpolates progress locally; a 10s bucket detects lost
         # handoffs/seeks without recreating the old two-second poll load.
         "progress_bucket": progress // 10000,
@@ -4891,6 +5167,7 @@ def _ensure_event_monitor():
         previous = object()
         while True:
             try:
+                epoch = _receiver_identity_snapshot()["epoch"]
                 state, available = read_playback_state_with_availability()
                 signal = _playback_event_signal(state, receiver_available=available)
             except Exception as e:
@@ -4904,6 +5181,10 @@ def _ensure_event_monitor():
                     _event_version += 1
                     _event_signal = {"version": _event_version, **signal}
                     _event_condition.notify_all()
+            try:
+                _record_current_spin(state, epoch)
+            except Exception as e:
+                print(f"Could not record the current album: {e}")
             time.sleep(1)
 
     threading.Thread(target=monitor, name="playback-events", daemon=True).start()
@@ -4912,25 +5193,27 @@ def _ensure_event_monitor():
 @app.route("/api/events")
 def events():
     """SSE playback-change signals; clients refetch /api/now-playing."""
-    global _event_clients
+    local = _backlight_request_is_trusted_local()
+    stream = object()
     with _event_condition:
-        if _event_clients >= MAX_SSE_CLIENTS:
+        lan_streams = sum(not kiosk for kiosk in _event_streams.values())
+        if not local and (
+            len(_event_streams) >= MAX_SSE_CLIENTS or lan_streams >= MAX_SSE_CLIENTS - 1
+        ):
             response = jsonify({"error": "Too many event-stream clients"})
             response.status_code = 503
             response.headers["Retry-After"] = "10"
             return response
-        _event_clients += 1
-
-    released = False
+        if len(_event_streams) >= MAX_SSE_CLIENTS:
+            # A reloaded kiosk page returns before its dead stream is noticed.
+            # The reserved slot means the oldest local stream always exists.
+            _event_streams.pop(next(token for token, kiosk in _event_streams.items() if kiosk))
+            _event_condition.notify_all()
+        _event_streams[stream] = local
 
     def release_slot():
-        nonlocal released
-        global _event_clients
         with _event_condition:
-            if released:
-                return
-            released = True
-            _event_clients = max(0, _event_clients - 1)
+            _event_streams.pop(stream, None)
 
     try:
         _ensure_event_monitor()
@@ -4938,7 +5221,6 @@ def events():
         release_slot()
         raise
 
-    @stream_with_context
     def generate():
         seen = -1
         deadline = time.monotonic() + SSE_MAX_LIFETIME_SECONDS
@@ -4948,8 +5230,10 @@ def events():
                 if remaining <= 0:
                     return
                 with _event_condition:
-                    if seen == _event_version:
+                    if seen == _event_version and stream in _event_streams:
                         _event_condition.wait(timeout=min(15, remaining))
+                    if stream not in _event_streams:
+                        return  # superseded by a newer kiosk stream
                     signal = dict(_event_signal)
                     version = _event_version
                 if version != seen:
@@ -5531,7 +5815,7 @@ def diagnostics():
         "server": {"port": SERVER_PORT, "pid": os.getpid()},
         "config": config_status(),
         "receiver": {"available": go_available, "active": go_state is not None},
-        "events": {"version": _event_version, "clients": _event_clients, "max_clients": MAX_SSE_CLIENTS},
+        "events": {"version": _event_version, "clients": len(_event_streams), "max_clients": MAX_SSE_CLIENTS},
         "crate": {
             "building": _crate_building,
             "account_generation": _account_generation,

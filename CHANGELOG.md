@@ -22,9 +22,53 @@ numbers, so audit remediation is recorded under `Unreleased`.
   "Enable WLED". Removing a light no longer switches paused lights back on.
 - The "How to play" page has a way back to the player on the display, and the
   pairing "Open link" is hidden there so it cannot use up the one-time code.
+- The record no longer runs its motor start when you come back from the shelf or
+  Settings, or while a track buffers. It is kept for playback that really starts.
+- The platter turns at a true 33⅓ (or 45) rpm. Time spent drawing each frame was
+  being dropped, which also hid slow frames from the quality control.
+- Skipping within an album while its cover loads no longer leaves the old cover.
+- The screen dims five minutes after the last touch or the last music, whichever
+  is later, instead of the moment a long listen is paused.
+- The connection message, toasts and pairing address sit clear of the buttons
+  and inside the round edge; long messages stay up long enough to read.
+- Explore shows the last collection while it refreshes. Explore and Controls
+  return to the player after three minutes, Settings after five.
+- Sliders in Controls keep following the player after they have been touched.
+- Settings text and touch targets are larger on the panel and on phones.
+- The idle weather backdrop sleeps between frames instead of waking the page on
+  every display refresh.
+- A single slow or malformed receiver reply no longer changes the listener,
+  cancels phone linking or shows a guest the household shelf. With nobody
+  connected, the shelf follows the household member who listened last.
+- Play, skip and queue commands that time out are reported as unconfirmed
+  instead of failed, and are never sent twice.
+- Recently spun and Deeper cuts are back in Explore, now private to each linked
+  household account and erased when it is disconnected. History is saved at most
+  every five minutes.
+- Requests forwarded by a proxy with standard forwarding headers can no longer
+  inherit the display's own owner access.
+- Settings sign-in over plain http explains why it cannot work instead of asking
+  for the token again.
+- The display always keeps a live-update slot, and reloading its page reconnects
+  immediately.
+- Guest links describe temporary access, and phone linking problems show a
+  readable page with a next step.
+- A DNS or internet outage no longer reconnects a working Wi-Fi link. A dropped
+  link is still retried on every check.
+- The receiver is no longer restarted after an outage if it kept its session.
+- Lights configured on the display after setup now start after a reboot.
+- The optional GPIO button service gives lgpio a writable directory.
+- `STAGED_INSTALL=1` no longer replaces the live receiver binary, units or
+  systemd state; candidate files wait in `build/staged-install/`.
+- The watchdog restarts a web server that stops answering for about five
+  minutes, and the kiosk restarts if Chromium exits cleanly.
 
 ### Added
 
+- `DATA_DIR` keeps the Vinyls collection and House picks outside the release
+  directory across upgrades.
+- Setup explains how to turn on the kernel memory controller when the service
+  memory limits have no effect.
 - Weather-driven idle backdrops. `GET /api/weather/backdrop` returns the next
   24 hours of Open-Meteo values for Selby (configurable under `weather` in
   `config.json`): weather code, temperature, wind, gusts, rain rate and chance,

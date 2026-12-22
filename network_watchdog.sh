@@ -8,6 +8,7 @@ CHECK_INTERVAL="${CHECK_INTERVAL:-20}"
 TRANSITION_SAMPLES="${TRANSITION_SAMPLES:-2}"
 ROUTE_TARGET="${ROUTE_TARGET:-1.1.1.1}"
 KIOSK_USER="${KIOSK_USER:-${SUDO_USER:-admin}}"
+DISPLAY_PORT="${DISPLAY_PORT:-5000}"
 export SPOTIFY_STATE_FILE="${SPOTIFY_STATE_FILE:-/run/spotify-display/spotify-state.json}"
 
 # Present only while scripts/resume_spotify.py has the receiver stopped.
@@ -73,11 +74,43 @@ clear_user_wifi_prompts() {
     pkill -u "$uid" -x nm-applet 2>/dev/null || true
 }
 
+wifi_link_up() {
+    # Compare the numeric state (100 = activated); the text is localised.
+    local state
+    state="$(nmcli -g GENERAL.STATE device show "$1" 2>/dev/null)"
+    [ "${state%% *}" = "100" ]
+}
+
+gateway_answers() {
+    local gateway
+    gateway="$(ip -4 route show default dev "$1" 2>/dev/null \
+        | awk '{for (i = 1; i < NF; i++) if ($i == "via") {print $(i + 1); exit}}')"
+    [ -n "$gateway" ] || return 1
+    ping -c 1 -W 2 -I "$1" "$gateway" >/dev/null 2>&1 && return 0
+    # Some routers drop ICMP but still answer ARP.
+    ip neigh show to "$gateway" dev "$1" 2>/dev/null | grep -q REACHABLE
+}
+
 reconnect_wifi() {
     command -v nmcli >/dev/null 2>&1 || return 0
     local device
     device="$(wifi_device || true)"
     [ -n "$device" ] || return 0
+    if wifi_link_up "$device"; then
+        # Re-activating an associated link cuts LAN traffic and any song still
+        # streaming, so a DNS or uplink outage alone must leave it be.
+        if gateway_answers "$device"; then
+            wifi_silent_count=0
+            return 0
+        fi
+        wifi_silent_count=$((wifi_silent_count + 1))
+        [ "$wifi_silent_count" -ge "$WIFI_SILENT_SAMPLES" ] \
+            && [ "$SECONDS" -ge "$next_wifi_retry_at" ] || return 0
+        log "Wi-Fi is associated but its gateway is silent; reconnecting (next try in ${wifi_backoff}s)"
+        next_wifi_retry_at=$((SECONDS + wifi_backoff))
+        wifi_backoff=$((wifi_backoff * 2))
+        [ "$wifi_backoff" -le "$WIFI_BACKOFF_CAP" ] || wifi_backoff="$WIFI_BACKOFF_CAP"
+    fi
     clear_user_wifi_prompts
     nmcli -w 12 device connect "$device" >/dev/null 2>&1 || true
 }
@@ -103,13 +136,36 @@ go_librespot_healthy() {
             http://127.0.0.1:3678/status >/dev/null 2>&1
 }
 
+check_web_server() {
+    # systemd only sees a crash. Any HTTP reply counts as alive, and a PID change
+    # restarts the count, so a server that is still starting is left alone.
+    local pid=""
+    if systemctl is-active --quiet spotify-display.service; then
+        pid="$(systemctl show spotify-display.service -p MainPID --value 2>/dev/null)"
+    fi
+    if [ -z "$pid" ] || [ "$pid" != "$web_pid" ] \
+            || curl --silent --output /dev/null --max-time 10 \
+                "http://127.0.0.1:${DISPLAY_PORT}/api/info"; then
+        web_pid="$pid"
+        web_hang_count=0
+        return 0
+    fi
+    web_hang_count=$((web_hang_count + 1))
+    [ "$web_hang_count" -ge "$WEB_HANG_SAMPLES" ] \
+        && [ "$SECONDS" -ge "$next_web_restart_at" ] || return 0
+    log "web server has not answered $web_hang_count checks; restarting spotify-display"
+    next_web_restart_at=$((SECONDS + WEB_RESTART_INTERVAL))
+    web_hang_count=0
+    systemctl restart spotify-display.service || true
+}
+
 recover_receiver() {
     if systemctl list-unit-files go-librespot.service --no-legend 2>/dev/null \
             | grep -q '^go-librespot.service'; then
         log "network recovered; restarting go-librespot"
         systemctl restart go-librespot.service || true
-        local attempt
-        for attempt in 1 2 3 4 5; do
+        local _attempt
+        for _attempt in 1 2 3 4 5; do
             if go_librespot_healthy; then
                 systemctl stop raspotify.service >/dev/null 2>&1 || true
                 log "go-librespot is healthy"
@@ -149,6 +205,23 @@ RESTART_BACKOFF_BASE="${RESTART_BACKOFF_BASE:-15}"
 RESTART_BACKOFF_CAP="${RESTART_BACKOFF_CAP:-300}"
 restart_backoff="$RESTART_BACKOFF_BASE"
 next_restart_at=0
+# After an outage, wait this many checks for the receiver to rejoin by itself.
+RECOVERY_GRACE_SAMPLES="${RECOVERY_GRACE_SAMPLES:-2}"
+outage_recovery=0
+# Backoff for reconnecting Wi-Fi that is associated but has lost its gateway. A
+# link that is actually down is retried on every check.
+WIFI_SILENT_SAMPLES="${WIFI_SILENT_SAMPLES:-3}"
+WIFI_BACKOFF_BASE="${WIFI_BACKOFF_BASE:-300}"
+WIFI_BACKOFF_CAP="${WIFI_BACKOFF_CAP:-1800}"
+wifi_silent_count=0
+wifi_backoff="$WIFI_BACKOFF_BASE"
+next_wifi_retry_at=0
+# Roughly five minutes of silence: a swapping 1 GB Pi can be slow for a while.
+WEB_HANG_SAMPLES="${WEB_HANG_SAMPLES:-10}"
+WEB_RESTART_INTERVAL="${WEB_RESTART_INTERVAL:-1800}"
+web_pid=""
+web_hang_count=0
+next_web_restart_at=0
 log "initial network state=$network_state; no boot-time restart performed"
 
 while true; do
@@ -167,6 +240,10 @@ while true; do
 
     if [ "$observed" = "down" ]; then
         reconnect_wifi
+    else
+        wifi_silent_count=0
+        wifi_backoff="$WIFI_BACKOFF_BASE"
+        next_wifi_retry_at=0
     fi
 
     if [ "$observed" != "$network_state" ] \
@@ -177,8 +254,18 @@ while true; do
             mark_display_idle
         else
             clear_user_wifi_prompts
-            recover_receiver || true
             stuck_count=0
+            if ! systemctl is-active --quiet go-librespot.service; then
+                recover_receiver || true
+            elif receiver_has_session; then
+                log "network recovered; receiver kept its Spotify session"
+            else
+                log "network recovered; waiting for the receiver to rejoin Spotify"
+                # The check below already counts this pass once.
+                stuck_count=$((STUCK_SAMPLES - RECOVERY_GRACE_SAMPLES - 1))
+                next_restart_at=0
+                outage_recovery=1
+            fi
         fi
     fi
 
@@ -188,6 +275,7 @@ while true; do
             && systemctl is-active --quiet go-librespot.service; then
         if receiver_has_session; then
             stuck_count=0
+            outage_recovery=0
             if [ "$restart_backoff" -ne "$RESTART_BACKOFF_BASE" ]; then
                 log "receiver session recovered; restart backoff reset to ${RESTART_BACKOFF_BASE}s"
                 restart_backoff="$RESTART_BACKOFF_BASE"
@@ -200,7 +288,12 @@ while true; do
                     log "receiver still without Spotify session; restart deferred $((next_restart_at - SECONDS))s by backoff"
                 else
                     log "receiver has no Spotify session despite network up; restarting go-librespot"
-                    systemctl restart go-librespot.service || true
+                    if [ "$outage_recovery" -eq 1 ]; then
+                        outage_recovery=0
+                        recover_receiver || true
+                    else
+                        systemctl restart go-librespot.service || true
+                    fi
                     next_restart_at=$((SECONDS + restart_backoff))
                     log "next stuck-receiver restart deferred for ${restart_backoff}s"
                     if [ "$restart_backoff" -lt "$RESTART_BACKOFF_CAP" ]; then
@@ -231,6 +324,8 @@ while true; do
     else
         down_count=0
     fi
+
+    check_web_server
 
     sleep "$CHECK_INTERVAL"
 done
