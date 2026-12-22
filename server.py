@@ -394,7 +394,7 @@ def _normalize_config(config):
     """Return a type-safe copy while preserving unknown forward-compatible keys."""
     normalized = dict(config) if isinstance(config, dict) else {}
 
-    for section_name in ("security", "spotify_session", "wled", "backlight", "weather"):
+    for section_name in ("security", "spotify_session", "spotify_handover", "wled", "backlight", "weather"):
         if section_name not in normalized:
             continue
         section = normalized[section_name]
@@ -527,7 +527,10 @@ def _profile_by_id(account_id, config=None):
 def _oauth_scopes(config=None):
     config = load_config() if config is None else config
     scopes = list(LIBRARY_SCOPES)
-    if bool(config.get("allow_web_api_control_fallback", False)):
+    handover = config.get("spotify_handover")
+    if bool(config.get("allow_web_api_control_fallback", False)) or (
+        isinstance(handover, dict) and handover.get("account_id")
+    ):
         scopes.extend(PLAYBACK_SCOPES)
     return scopes
 
@@ -1315,6 +1318,68 @@ def deeper_cut_items():
     return items[:24]
 
 
+class _FailedFetch(list):
+    """An empty (or partial) section caused by a failed upstream read.
+
+    It behaves like the plain list callers already expect, while letting the
+    crate tell "Spotify did not answer" apart from "this library is empty".
+    """
+
+
+# Crate sources and the payload sections each one produces, in shelf order.
+_CRATE_SOURCE_SECTIONS = {
+    "yours": ("made_for_you", "yours"),
+    "vinyls": ("vinyls",),
+    "saved": ("saved",),
+    "rotation": ("rotation",),
+    "house": ("house",),
+}
+_CRATE_SECTION_ORDER = ("made_for_you", "vinyls", "yours", "saved", "rotation", "house")
+CRATE_FRESH_SECONDS = 120
+CRATE_FAILED_RETRY_SECONDS = 30
+
+
+def _publish_crate_payload(cache, payload):
+    """Store a finished build, keeping last-good rows for sources that failed.
+
+    Call with the crate lock held, after the account/generation checks: the
+    cache belongs to one profile, so its earlier rows are safe to carry over.
+    """
+    payload = dict(payload)
+    failed = payload.pop("failed_sources", ())
+    now = time.time()
+    if failed:
+        previous = cache.get("payload") or {}
+        kept_ids = {
+            section_id for source in failed
+            for section_id in _CRATE_SOURCE_SECTIONS.get(source, ())
+        }
+        kept = {
+            section["id"]: section for section in previous.get("sections", [])
+            if section.get("id") in kept_ids
+        }
+        if kept:
+            merged = {section["id"]: section for section in payload["sections"]}
+            merged.update(kept)
+            payload["sections"] = sorted(
+                merged.values(), key=lambda section: _CRATE_SECTION_ORDER.index(section["id"])
+            )
+        if "yours" in failed:
+            if ("yours" in kept or "made_for_you" in kept) and previous.get("made_for_you"):
+                payload["made_for_you"] = previous["made_for_you"]
+            else:
+                payload["made_for_you"] = {
+                    **(payload.get("made_for_you") or {}),
+                    "message": "Spotify could not be reached. Your playlists will return shortly.",
+                }
+        # Try again soon instead of trusting a partial build for the full window.
+        now -= CRATE_FRESH_SECONDS - CRATE_FAILED_RETRY_SECONDS
+    cache["payload"] = payload
+    cache["built_at"] = now
+    cache["refresh_requested"] = False
+    return payload
+
+
 def _build_crate_payload(account_id=None, profile_epoch=None):
     """Build a profile-isolated crate, or a non-private generic fallback."""
     if account_id and not _profile_epoch_matches(account_id, profile_epoch):
@@ -1326,7 +1391,7 @@ def _build_crate_payload(account_id=None, profile_epoch=None):
             results[key] = fn()
         except Exception as e:
             print(f"Crate section '{key}' failed: {e}")
-            results[key] = []
+            results[key] = _FailedFetch()
 
     sources = [("house", load_idle_playlists), ("vinyls", lambda: load_vinyls(VINYLS_FILE))]
     if account_id:
@@ -1347,6 +1412,12 @@ def _build_crate_payload(account_id=None, profile_epoch=None):
     for t in threads:
         t.join(timeout=12)
 
+    # A source still running at the deadline has no result, so it failed too.
+    failed_sources = [
+        key for key, _fn in sources
+        if isinstance(results.get(key, _FailedFetch()), _FailedFetch)
+    ]
+
     sections = []
     personal_items, personal_status = _made_for_you_payload(results.get("yours", []), account_id)
     if personal_items:
@@ -1361,7 +1432,10 @@ def _build_crate_payload(account_id=None, profile_epoch=None):
         sections.append({"id": "rotation", "title": "Your rotation", "items": results["rotation"]})
     if results.get("house"):
         sections.append({"id": "house", "title": "House picks", "items": results["house"]})
-    return {"sections": sections, "made_for_you": personal_status}
+    payload = {"sections": sections, "made_for_you": personal_status}
+    if failed_sources:
+        payload["failed_sources"] = failed_sources
+    return payload
 
 
 def _crate_cache_for(cache_key):
@@ -1434,9 +1508,7 @@ def _rebuild_crate_async(context=None):
                     and refresh_serial == _crate_cache_for(cache_key).get("refresh_serial", 0)
                 ):
                     cache = _crate_cache_for(cache_key)
-                    cache["payload"] = payload
-                    cache["built_at"] = time.time()
-                    cache["refresh_requested"] = False
+                    _publish_crate_payload(cache, payload)
                 _crate_building = False
                 _crate_building_key = None
                 _crate_build_condition.notify_all()
@@ -1459,7 +1531,7 @@ def crate_payload(context=None):
     with _crate_build_lock:
         cached = cache["payload"]
         cached_at = cache["built_at"]
-    if cached and now - cached_at < 120:
+    if cached and now - cached_at < CRATE_FRESH_SECONDS:
         return _safe_crate_payload(cached, context)
     if cached:
         _rebuild_crate_async(context)
@@ -1498,9 +1570,7 @@ def crate_payload(context=None):
                 and _crate_context_is_current(context)
                 and refresh_serial == cache.get("refresh_serial", 0)
             ):
-                cache["payload"] = payload
-                cache["built_at"] = time.time()
-                cache["refresh_requested"] = False
+                payload = _publish_crate_payload(cache, payload)
                 result = _safe_crate_payload(payload, context)
             else:
                 # Never return or cache library data from the disconnected or
@@ -1615,7 +1685,7 @@ def fetch_user_playlists(limit=6, account_id=None, profile_epoch=None):
         else get_user_token(account_id, profile_epoch=profile_epoch)
     )
     if not token:
-        return []
+        return _FailedFetch()
     if account_id is not None and not _profile_epoch_matches(account_id, profile_epoch):
         return []
 
@@ -1623,12 +1693,16 @@ def fetch_user_playlists(limit=6, account_id=None, profile_epoch=None):
     deadline = time.monotonic() + 10
     playlists = []
     raw_items = []
+    failed = False
     offset = 0
     for _page in range(10):
         if account_id is not None and not _profile_epoch_matches(account_id, profile_epoch):
             return []
         remaining = deadline - time.monotonic()
-        if remaining <= 0 or offset >= limit:
+        if offset >= limit:
+            break
+        if remaining <= 0:
+            failed = True
             break
         page_size = min(50, limit - offset)
         try:
@@ -1642,12 +1716,15 @@ def fetch_user_playlists(limit=6, account_id=None, profile_epoch=None):
                 return []
             if resp.status_code != 200:
                 print(f"User playlist lookup error: {resp.status_code}")
+                failed = True
                 break
             data = resp.json()
         except (requests.RequestException, TypeError, ValueError) as e:
             print(f"User playlist lookup failed: {e}")
+            failed = True
             break
         if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+            failed = True
             break
         items = data["items"][:page_size]
         raw_items.extend(item for item in items if isinstance(item, dict))
@@ -1679,7 +1756,7 @@ def fetch_user_playlists(limit=6, account_id=None, profile_epoch=None):
         playlists.append(playlist)
     if account_id is not None and not _profile_epoch_matches(account_id, profile_epoch):
         return []
-    return playlists
+    return _FailedFetch(playlists) if failed else playlists
 
 
 def fetch_saved_albums(limit=50, account_id=None, profile_epoch=None):
@@ -1696,7 +1773,7 @@ def fetch_saved_albums(limit=50, account_id=None, profile_epoch=None):
         else get_user_token(account_id, profile_epoch=profile_epoch)
     )
     if not token:
-        return []
+        return _FailedFetch()
     if account_id is not None and not _profile_epoch_matches(account_id, profile_epoch):
         return []
 
@@ -1709,12 +1786,13 @@ def fetch_saved_albums(limit=50, account_id=None, profile_epoch=None):
         )
     except requests.RequestException as e:
         print(f"Saved albums lookup failed: {e}")
-        return []
+        return _FailedFetch()
 
-    if resp.status_code != 200:
-        if resp.status_code != 403:  # 403 just means the scope isn't granted yet
-            print(f"Saved albums lookup error: {resp.status_code}")
+    if resp.status_code == 403:  # the scope isn't granted yet: genuinely empty
         return []
+    if resp.status_code != 200:
+        print(f"Saved albums lookup error: {resp.status_code}")
+        return _FailedFetch()
 
     albums = []
     for idx, entry in enumerate(_response_object_items(resp)):
@@ -1750,7 +1828,7 @@ def fetch_top_albums(limit=50, account_id=None, profile_epoch=None):
         else get_user_token(account_id, profile_epoch=profile_epoch)
     )
     if not token:
-        return []
+        return _FailedFetch()
     if account_id is not None and not _profile_epoch_matches(account_id, profile_epoch):
         return []
     try:
@@ -1762,11 +1840,12 @@ def fetch_top_albums(limit=50, account_id=None, profile_epoch=None):
         )
     except requests.RequestException as error:
         print(f"Top tracks lookup failed: {error}")
+        return _FailedFetch()
+    if response.status_code == 403:  # the scope isn't granted yet: genuinely empty
         return []
     if response.status_code != 200:
-        if response.status_code != 403:
-            print(f"Top tracks lookup error: {response.status_code}")
-        return []
+        print(f"Top tracks lookup error: {response.status_code}")
+        return _FailedFetch()
 
     albums = []
     seen = set()
@@ -2650,7 +2729,6 @@ def _maybe_migrate_legacy_profile(context):
 
 def get_user_token(account_id=None, profile_epoch=None):
     """Return a cached/refreshed token for one explicitly selected profile."""
-    global _user_token, _user_token_expiry, _user_token_grant_id
     if account_id is None:
         configured_ids = set(_profile_store()["profiles"])
         with _user_token_lock:
@@ -2666,7 +2744,15 @@ def get_user_token(account_id=None, profile_epoch=None):
     account_id = normalize_identifier(account_id)
     if not account_id:
         return None
-    if not _profile_epoch_matches(account_id, profile_epoch):
+    return _profile_access_token(
+        account_id, lambda: _profile_epoch_matches(account_id, profile_epoch)
+    )
+
+
+def _profile_access_token(account_id, still_authorized):
+    """Return one profile's token while `still_authorized()` stays true."""
+    global _user_token, _user_token_expiry, _user_token_grant_id
+    if not still_authorized():
         return None
 
     with _user_token_lock:
@@ -2695,9 +2781,9 @@ def get_user_token(account_id=None, profile_epoch=None):
             and cached.get("grant_id") == grant_id
             and cached.get("expires_at", 0) > time.time() + 60
         ):
-            return cached["access_token"] if _profile_epoch_matches(account_id, profile_epoch) else None
+            return cached["access_token"] if still_authorized() else None
 
-        if not _profile_epoch_matches(account_id, profile_epoch):
+        if not still_authorized():
             return None
         data, invalid_grant = _refresh_token_response(refresh_token, config)
         if invalid_grant:
@@ -2712,7 +2798,7 @@ def get_user_token(account_id=None, profile_epoch=None):
         if not update["ok"]:
             return None
         refresh_token = update["refresh_token"]
-        if not _profile_epoch_matches(account_id, profile_epoch):
+        if not still_authorized():
             return None
         grant_id = hashlib.sha256(refresh_token.encode()).hexdigest()
         expiry = time.time() + _token_lifetime(data.get("expires_in"))
@@ -3836,6 +3922,100 @@ def owner_overview():
 
 
 # ── API routes ───────────────────────────────────────────────
+
+def _handover_profile(config):
+    """Return (account_id, profile, error response) for the configured handover."""
+    settings = config.get("spotify_handover") or {}
+    account_id = settings.get("account_id") if isinstance(settings, dict) else None
+    if not account_id:
+        return None, None, (jsonify(error="Spotify handover is not configured"), 409)
+    profile = _profile_by_id(account_id)
+    if not profile or profile.get("kind") != "household":
+        return account_id, None, (
+            jsonify(error="Configure a linked household account for Spotify handover"), 409)
+    if not set(PLAYBACK_SCOPES).issubset(profile.get("scopes", [])):
+        return account_id, None, (
+            jsonify(error="Link Spotify again to allow playback handover"), 409)
+    return account_id, profile, None
+
+
+@app.route("/api/playback/transfer/preflight", methods=["POST"])
+@owner_required
+def preflight_playback_transfer():
+    """Prove the household grant works before the voice helper evicts anyone.
+
+    This deliberately does not depend on who is using the receiver: it runs
+    while a guest may still be playing, and only validates the configured
+    account. No token or library data is returned.
+    """
+    account_id, _profile, error = _handover_profile(load_config())
+    if error:
+        return error
+    if not _profile_access_token(account_id, lambda: True):
+        return jsonify(error="Spotify authorization is unavailable; check the linked account"), 503
+    return jsonify(status="ok", action="preflight")
+
+
+# A freshly restarted receiver reports its username slightly before Spotify
+# lists it as a Connect device, so an early transfer can answer 404.
+TRANSFER_DEVICE_ATTEMPTS = 6
+TRANSFER_DEVICE_RETRY_SECONDS = 1.5
+
+
+@app.route("/api/playback/transfer", methods=["POST"])
+@owner_required
+def transfer_playback_to_display():
+    """Move the configured household account's existing Spotify queue here.
+
+    The voice bridge restores that account's receiver login first. Never infer
+    the account from the last guest or start a new URI/playlist as a fallback.
+
+    Failures after Spotify may have acted carry `accepted: true`, so the
+    helper never rolls the receiver back underneath music that is starting.
+    """
+    account_id, _profile, error = _handover_profile(load_config())
+    if error:
+        return error
+    read_go_librespot_state()
+    context = _receiver_context()
+    if context.get("account_id") != account_id or not context.get("receiver_alias"):
+        return jsonify(error="The receiver must be connected to the configured Spotify account"), 409
+    token = get_user_token(account_id, context["profile_epoch"])
+    if not token:
+        return jsonify(error="Spotify authorization is unavailable; check the linked account", accepted=False), 503
+    headers = {"Authorization": f"Bearer {token}"}
+    accepted = False
+    try:
+        receiver = _http.get(f"{GO_LIBRESPOT_API_BASE}/status", timeout=2)
+        status = receiver.json() if receiver.status_code == 200 else {}
+        device_id = status.get("device_id")
+        if status.get("username") != context["receiver_alias"] or not device_id:
+            return jsonify(error="Spotify receiver changed during handover; try again"), 409
+        for attempt in range(TRANSFER_DEVICE_ATTEMPTS):
+            # Re-check each time: a guest may take the receiver between tries.
+            if not _profile_epoch_matches(account_id, context["profile_epoch"]):
+                return jsonify(error="Spotify account changed during handover; try again"), 409
+            accepted = True  # a timed-out PUT may still have been carried out
+            result = _http.put(f"{SPOTIFY_API_BASE}/me/player", headers=headers,
+                               json={"device_ids": [device_id], "play": True}, timeout=8)
+            accepted = result.status_code in (200, 204)
+            if result.status_code != 404 or attempt == TRANSFER_DEVICE_ATTEMPTS - 1:
+                break
+            time.sleep(TRANSFER_DEVICE_RETRY_SECONDS)
+        if result.status_code not in (200, 204):
+            return jsonify(error="Spotify could not transfer playback", upstream_status=result.status_code, accepted=False), 502
+        # Acceptance is asynchronous. Confirm the actual destination before
+        # telling the voice assistant it worked; do not restart a playlist.
+        for _ in range(8):
+            current = _http.get(f"{SPOTIFY_API_BASE}/me/player", headers=headers, timeout=3)
+            playback = current.json() if current.status_code == 200 else {}
+            if (playback.get("device") or {}).get("id") == device_id and playback.get("is_playing"):
+                return jsonify(status="ok", action="transfer", device=status.get("device_name", "Pi Display"))
+            time.sleep(0.5)
+        return jsonify(error="Spotify accepted the handover but playback was not confirmed; try again", accepted=True), 504
+    except (requests.RequestException, ValueError, AttributeError):
+        return jsonify(error="Spotify handover is temporarily unavailable", accepted=accepted), 503
+
 
 @app.route("/api/now-playing")
 def now_playing():

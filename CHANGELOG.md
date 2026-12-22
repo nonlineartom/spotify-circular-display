@@ -6,6 +6,23 @@ numbers, so audit remediation is recorded under `Unreleased`.
 
 ## Unreleased
 
+### Fixed
+
+- Voice handover checks the household link before touching the receiver, always
+  starts the receiver again after a failure or interruption, retries while
+  Spotify registers the restarted device, and gives the receiver back to the
+  previous listener if the transfer is refused.
+- The network watchdog revives a failed receiver, or one left stopped by an
+  interrupted handover. Deliberate stops are left alone.
+- A crate rebuild that cannot reach Spotify keeps the last good sections and
+  retries after 30 seconds instead of publishing an empty library.
+- The routine ten-minute event-stream recycle no longer clears the record shelf
+  or resets the music browser.
+- "Disable WLED" on the display keeps saved lights and tuning, and becomes
+  "Enable WLED". Removing a light no longer switches paused lights back on.
+- The "How to play" page has a way back to the player on the display, and the
+  pairing "Open link" is hidden there so it cannot use up the one-time code.
+
 ### Added
 
 - Weather-driven idle backdrops. `GET /api/weather/backdrop` returns the next

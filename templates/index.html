@@ -1692,7 +1692,7 @@
       <p class="sub" id="wled-description">Tap to add or remove a device. All selected strips run the same album-art palette in sync.</p>
       <ul id="wled-list"></ul>
       <div class="controls">
-        <button type="button" id="wled-disable" class="danger">Disable WLED</button>
+        <button type="button" id="wled-power" class="danger">Disable WLED</button>
         <button type="button" id="wled-close">Done</button>
       </div>
     </div>
@@ -5100,7 +5100,9 @@
       eventSource = null;
       sseConnected = false;
       diagnostics.transport = "polling";
-      markCrateProfileUnknown();
+      // The server recycles this stream every ten minutes, so a close is not
+      // an outage. The immediate poll re-verifies the listener: a changed
+      // profile or a failed request still clears the shelf.
       renderDiagnostics();
       schedulePoll(0);
       if (sseRetryTimer) clearTimeout(sseRetryTimer);
@@ -5718,7 +5720,7 @@
   const wledModal = $("wled-modal");
   const wledList = $("wled-list");
   const wledClose = $("wled-close");
-  const wledDisable = $("wled-disable");
+  const wledPower = $("wled-power");
   const wledToast = $("wled-toast");
 
   // wledStatus shape: {enabled, configured, devices: [{host, name, pixel_count}]}
@@ -5799,6 +5801,7 @@
       if (epoch !== wledStatusEpoch) return;
       wledStatus = status;
       wledStatusError = "";
+      renderWledPower();
     } catch (e) {
       if (epoch === wledStatusEpoch) wledStatusError = "WLED status is unavailable while offline.";
     }
@@ -5848,6 +5851,27 @@
       if (isIdleForSetup() || wledModal.classList.contains("open")) await refreshWled();
       scheduleWledRefresh(wledModal.classList.contains("open") ? 5000 : 10000);
     }, Math.max(0, delay));
+  }
+
+  function wledIsPaused() {
+    return !!wledStatus && !wledStatus.enabled && configuredHosts().size > 0;
+  }
+
+  function renderWledPower() {
+    const paused = wledIsPaused();
+    wledPower.textContent = paused ? "Enable WLED" : "Disable WLED";
+    wledPower.classList.toggle("danger", !paused);
+  }
+
+  // Edits replace the whole list on the server, so never build one from
+  // missing or stale state: that would erase lights saved elsewhere.
+  async function freshWledDevices() {
+    await fetchWledStatus();
+    if (wledStatusError || !wledStatus || !Array.isArray(wledStatus.devices)) {
+      showWledToast(wledStatusError || "WLED status is unavailable.");
+      return null;
+    }
+    return wledStatus.devices.slice();
   }
 
   function renderWledList() {
@@ -5955,7 +5979,8 @@
     return serialiseWledMutation(async () => {
       // Compute from the latest server-confirmed state at execution time, not
       // click time, so rapid edits to different devices cannot overwrite one another.
-      const current = (wledStatus && wledStatus.devices) ? wledStatus.devices.slice() : [];
+      const current = await freshWledDevices();
+      if (!current) return false;
       let next;
       if (add) {
         next = current.filter(d => d.host !== row.host);
@@ -5963,17 +5988,24 @@
       } else {
         next = current.filter(d => d.host !== row.host);
       }
-      const ok = await pushWledDevices(next, next.length > 0);
+      // Editing the list must not switch paused lights back on; only the very
+      // first light turns syncing on by itself.
+      const enabled = next.length > 0 && (current.length === 0 || !!wledStatus.enabled);
+      const ok = await pushWledDevices(next, enabled);
       if (ok) showWledToast(add ? `Added ${row.name}` : `Removed ${row.name}`);
       return ok;
     });
   }
 
-  function disableWled() {
+  function toggleWledPower() {
+    // Decide from what the button said when tapped, not from later state.
+    const enable = wledIsPaused();
     return serialiseWledMutation(async () => {
-      const ok = await pushWledDevices([], false);
+      const devices = await freshWledDevices();
+      if (!devices) return false;
+      const ok = await pushWledDevices(devices, enable && devices.length > 0);
       if (ok) {
-        showWledToast("WLED disabled");
+        showWledToast(enable ? "WLED enabled" : "WLED disabled — your lights are saved");
         closeWledModal();
       }
       return ok;
@@ -6045,7 +6077,7 @@
 
   wledChip.addEventListener("click", openWledModal);
   wledClose.addEventListener("click", closeWledModal);
-  wledDisable.addEventListener("click", disableWled);
+  wledPower.addEventListener("click", toggleWledPower);
   wledModal.addEventListener("click", e => {
     // Click outside the panel = dismiss
     if (e.target === wledModal) closeWledModal();

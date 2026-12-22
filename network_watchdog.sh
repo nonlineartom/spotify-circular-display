@@ -10,6 +10,9 @@ ROUTE_TARGET="${ROUTE_TARGET:-1.1.1.1}"
 KIOSK_USER="${KIOSK_USER:-${SUDO_USER:-admin}}"
 export SPOTIFY_STATE_FILE="${SPOTIFY_STATE_FILE:-/run/spotify-display/spotify-state.json}"
 
+# Present only while scripts/resume_spotify.py has the receiver stopped.
+SWAP_MARKER="${SWAP_MARKER:-/run/spotify-display/receiver-handover}"
+
 log() {
     echo "spotify-network-watchdog: $*"
 }
@@ -79,6 +82,15 @@ reconnect_wifi() {
     nmcli -w 12 device connect "$device" >/dev/null 2>&1 || true
 }
 
+receiver_is_down() {
+    # An inactive unit may be deliberate maintenance. Only a failed one (for
+    # example, start limit reached) or an unfinished voice handover is ours to
+    # revive, and never while the legacy fallback owns the speaker.
+    systemctl is-active --quiet raspotify.service && return 1
+    systemctl is-active --quiet go-librespot.service && return 1
+    systemctl is-failed --quiet go-librespot.service || [ -e "$SWAP_MARKER" ]
+}
+
 mark_display_idle() {
     PLAYER_EVENT=network_down TRACK_ID='' DURATION_MS='' POSITION_MS='' VOLUME='' \
         timeout 15 "$SCRIPT_DIR/onevent.sh" \
@@ -129,6 +141,7 @@ fi
 candidate_state="$network_state"
 candidate_count=0
 stuck_count=0
+down_count=0
 STUCK_SAMPLES="${STUCK_SAMPLES:-4}"
 # Exponential backoff between consecutive stuck-receiver restarts so a
 # receiver that refuses to re-join is not kicked every check interval.
@@ -202,6 +215,21 @@ while true; do
         fi
     else
         stuck_count=0
+    fi
+
+    if [ "$observed" = "up" ] && [ "$network_state" = "up" ] && receiver_is_down; then
+        down_count=$((down_count + 1))
+        if [ "$down_count" -ge "$STUCK_SAMPLES" ] && [ "$SECONDS" -ge "$next_restart_at" ]; then
+            log "receiver is stopped but should be running; starting go-librespot"
+            systemctl reset-failed go-librespot.service >/dev/null 2>&1 || true
+            if systemctl start go-librespot.service; then
+                rm -f "$SWAP_MARKER"
+            fi
+            next_restart_at=$((SECONDS + RESTART_BACKOFF_CAP))
+            down_count=0
+        fi
+    else
+        down_count=0
     fi
 
     sleep "$CHECK_INTERVAL"

@@ -586,3 +586,73 @@ def test_css_url_serialization_preserves_ampersands_and_quotes_at_runtime():
     _run_node(source)
     assert "backgroundImage = cssUrl(el._imageUrl)" in INDEX
     assert "backgroundImage = cssUrl(img)" in INDEX
+
+
+def test_routine_stream_recycle_keeps_the_shelf_and_reverifies_at_once():
+    _run_node("\n".join((
+        "const sources = [], polls = [];let unknown = 0;",
+        "class EventSource {constructor(){sources.push(this);} addEventListener(){} close(){}}",
+        "const window = {EventSource}, diagnostics = {};",
+        "let eventSource = null, sseConnected = false, sseRetryTimer = null, sseRetryDelayMs = 1000;",
+        "const SSE_RETRY_MIN_MS = 1000, SSE_RETRY_MAX_MS = 60000, POLL_SSE_SAFETY_MS = 15000;",
+        "function setTimeout() {return 1;} function renderDiagnostics() {}",
+        "function markCrateProfileUnknown() {unknown++;} function schedulePoll(delay) {polls.push(delay);}",
+        _js_function("connectPlaybackEvents"),
+        "connectPlaybackEvents();sources[0].onopen();sources[0].onerror();",
+        "if (unknown) throw new Error('a planned recycle cleared the shelf');",
+        "if (polls.pop() !== 0) throw new Error('identity was not re-verified immediately');",
+    )))
+    # A poll that fails is still a real outage and must fail closed.
+    assert "else markCrateProfileUnknown()" in _js_function("handlePlaybackError")
+
+
+def _run_wled(steps):
+    _run_node("\n".join((
+        "const tuned = [{host:'a',gamma:2.2,brightness:0.4},{host:'b',pixel_count:162}];",
+        "let server = {enabled:true,devices:tuned}, reachable = true, wledStatus = null, wledStatusError = '';",
+        "let wledMutationQueue = Promise.resolve();const pushes = [], toasts = [];",
+        "const wledPower = {textContent:'',classList:{toggle(){}}};",
+        "async function fetchWledStatus() {if (reachable) {wledStatus = structuredClone(server);wledStatusError = '';renderWledPower();} else wledStatusError = 'offline';}",
+        "async function pushWledDevices(devices, enabled) {pushes.push({devices,enabled});server = {devices,enabled};await fetchWledStatus();return true;}",
+        "function showWledToast(text) {toasts.push(text);} function closeWledModal() {}",
+        "function same(a, b) {if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(JSON.stringify(a));}",
+        *(_js_function(name) for name in ("configuredHosts", "wledIsPaused", "renderWledPower",
+                                          "serialiseWledMutation", "toggleWledPower", "toggleWledDevice")),
+        "async " + _js_function("freshWledDevices").removeprefix("async "),
+        "(async () => {await fetchWledStatus();", steps,
+        "})().catch(error => {console.error(error);process.exit(1);});",
+    )))
+
+
+def test_disabling_wled_keeps_every_light_and_can_be_undone():
+    _run_wled("""
+        await toggleWledPower();
+        same(pushes[0], {devices:tuned,enabled:false});
+        same(wledPower.textContent, 'Enable WLED');
+        await toggleWledPower();
+        same(pushes[1], {devices:tuned,enabled:true});
+        same(wledPower.textContent, 'Disable WLED');
+    """)
+
+
+def test_wled_list_edits_keep_paused_lights_off_and_never_guess_the_list():
+    _run_wled("""
+        server.enabled = false;
+        await toggleWledDevice({host:'a'}, false);
+        same(pushes[0], {devices:[tuned[1]],enabled:false});
+        await toggleWledDevice({host:'b'}, false);
+        await toggleWledDevice({host:'c',name:'c'}, true);
+        same(pushes[2].enabled, true);
+        reachable = false;
+        await toggleWledDevice({host:'d'}, true);
+        await toggleWledPower();
+        same(pushes.length, 3);same(toasts.slice(-2), ['offline','offline']);
+    """)
+
+
+def test_kiosk_pages_always_offer_a_way_back_to_the_player():
+    assert '<a id="back-to-player" class="back-link hidden" href="/">' in CONNECT
+    assert "['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)" in CONNECT
+    owner = (ROOT / "static" / "owner.js").read_text(encoding="utf-8")
+    assert "const onDisplay = !!overview.local_kiosk;" in owner
+    assert '$("pairing-open").hidden = onDisplay;' in owner

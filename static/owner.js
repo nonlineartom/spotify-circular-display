@@ -314,8 +314,11 @@
       $("pairing-panel").hidden = false;
       $("pairing-url").hidden = false;
       $("pairing-url").value = url.href;
-      $("pairing-open").href = url.href;
-      $("pairing-open").hidden = false;
+      // Following this on the display itself would spend the one-use code on
+      // the wrong device and leave the kiosk on a page made for phones.
+      const onDisplay = !!overview.local_kiosk;
+      $("pairing-open").hidden = onDisplay;
+      if (!onDisplay) $("pairing-open").href = url.href;
       $("pairing-copy").disabled = false;
       pairingExpires = Date.now() + Number(pairing.expires_in) * 1000;
       drawPairingQR(url.href);

@@ -390,6 +390,45 @@ HTTP listener, ACME client, tunnel or WAN path. Follow the staged procedure in
 rendering is the default and live activation always requires an explicit
 `--activate`.
 
+## Home Assistant voice handover
+
+The separate voice bridge in the household Home Assistant repository sends
+**resume Spotify on the Pi Display** through `scripts/resume_spotify.py`.
+It restores the explicitly configured household receiver login when another
+listener last used Connect, then calls the owner-only
+`POST /api/playback/transfer` endpoint. The endpoint transfers the existing
+Spotify session with `play: true` and confirms its destination; it does not
+start a new album or replace the queue. Guests can continue to cast normally.
+
+This feature is opt-in through `config.json`:
+
+```json
+"spotify_handover": {
+  "account_id": "YOUR_LINKED_HOUSEHOLD_ACCOUNT_ID",
+  "receiver_credentials_file": "/home/admin/spotify-display-data/voice-receiver.json"
+}
+```
+
+The credentials file contains the matching receiver's `credentials` object
+from `go-librespot/state.json`, provisioned while that account is connected.
+Keep it outside the release directory with mode `0600`; never commit it.
+The helper first asks `POST /api/playback/transfer/preflight` whether the
+household link can work, so an expired link never interrupts whoever is
+listening. It preserves the receiver device ID and volume, backs up its previous
+state beside that file, and restores it if the login fails or Spotify refuses
+the transfer. The appliance user needs passwordless permission to stop, start
+and `reset-failed` `go-librespot.service`. If the helper is killed part-way, the
+network watchdog starts the receiver again. The helper currently targets the
+standard loopback display port, 5000.
+
+The linked profile needs `user-read-playback-state` and
+`user-modify-playback-state`. Enabling this setting includes those scopes at
+its next pairing. Existing grants that already have both scopes need no new
+login. A Spotify-revoked grant or receiver credential still requires pairing
+again; temporary connectivity failures do not erase saved receiver credentials.
+A receiver logged in as an unlinked guest correctly shows House picks even
+when a different household profile remains saved.
+
 ## Idle weather backdrops
 
 With no record playing, the idle screen draws one capped WebGL backdrop from

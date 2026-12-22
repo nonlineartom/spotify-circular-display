@@ -134,6 +134,19 @@
 
   .spotify-green { color: #1DB954; }
 
+  .back-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 48px;
+    margin-top: 20px;
+    padding: 0 24px;
+    border: 1px solid #444;
+    border-radius: 999px;
+    color: #fff;
+    font-size: 15px;
+    text-decoration: none;
+  }
+
   .hidden { display: none; }
 </style>
 </head>
@@ -207,9 +220,15 @@
     <p class="footer">
       Spotify Premium required for Spotify Connect playback
     </p>
+    <!-- The kiosk has no browser controls. Phones reach this page through the
+         pairing address, which does not serve the player. -->
+    <a id="back-to-player" class="back-link hidden" href="/">&larr; Back to player</a>
   </div>
 
   <script>
+    if (['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) {
+      document.getElementById('back-to-player').classList.remove('hidden');
+    }
     if (new URLSearchParams(location.search).get('auth') === 'ok') {
       document.getElementById('success').classList.remove('hidden');
       document.getElementById('instructions').classList.add('hidden');

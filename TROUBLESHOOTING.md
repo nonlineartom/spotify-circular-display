@@ -253,6 +253,43 @@ curl -fsS http://127.0.0.1:5000/api/health | jq
 systemctl --user restart spotify-kiosk
 ```
 
+### IP address conflict (2026-10-26 → 2026-11-01)
+
+If the Pi answers ping but SSH intermittently returns "connection refused" and
+go-librespot logs `lookup ... on [::1]:53: connection refused` or `network is
+unreachable`, check for a duplicate address:
+
+```bash
+sudo journalctl -u NetworkManager --since -1h | grep "already in use"
+```
+
+From 2026-09-15 the Wi-Fi profile used a manual `192.168.68.74/22` with no
+router reservation. The Deco DHCP pool spans the whole /22, so it handed `.74`
+to a phone and later another device. NetworkManager's duplicate-address check
+then kept dropping the Pi's address, wiping `resolv.conf`, and the receiver
+never re-advertised. The Deco has also been seen offering addresses that are
+already in use (it offered `.65` while `EC:71:DB:03:48:78` held it).
+
+Since 2026-11-01 the profile is `ipv4.method auto` (static DNS retained), so
+NetworkManager declines a conflicting offer and takes a clean lease. Find the
+Pi with `pi5.local`; do not reintroduce a manual address. A Deco reservation of
+`.74` for the Wi-Fi MAC `88:a2:9e:e8:89:93` could not take effect because an
+FN-LINK device (`C0:09:25:AF:A1:C6`) still holds `.74`, so the Pi leases
+`192.168.68.95`. nginx was re-rendered for `.95` on 2026-11-01. Pin the
+reservation, the `pidisplay.brontide.media` A record and `lan_listen_address`
+in `deploy/lan-https.json` to the same address: the HTTPS pairing ingress
+works only when all three match, and `scripts/verify-lan-https.sh` checks DNS.
+
+To move the ingress to a new address without touching playback, render with
+`scripts/render_lan_https.py --require-files`, install the result over
+`/etc/nginx/sites-available/spotify-display-lan-https.conf`, then
+`nginx -t && systemctl reload nginx`. `install-lan-https.sh --activate` also
+restarts `spotify-display`, which this change does not need.
+
+Never retry for an address in a loop that reactivates the Wi-Fi connection or
+restarts go-librespot: a 2026-11-01 watcher waiting for `.74` did both every
+few minutes and stopped playback mid-song 23 times.
+
 Useful logs:
 
 ```bash

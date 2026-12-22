@@ -649,3 +649,52 @@ def test_mdns_device_names_are_accepted_in_config():
     })
     assert [d["host"] for d in devices] == ["192.168.24.67", "lamp.local"]
     assert [d["pixel_count"] for d in devices] == [46, 162]
+
+
+def run_watchdog(tmp_path, *, active=(), failed=(), marker=False):
+    """Run the real watchdog loop against stubbed system commands."""
+    commands = tmp_path / "bin"
+    commands.mkdir()
+    calls, swap = tmp_path / "calls", tmp_path / "marker"
+    calls.write_text("")
+    if marker:
+        swap.touch()
+    stubs = {
+        "ip": 'echo "1.1.1.1 dev wlan0"',
+        "getent": "exit 0",
+        "timeout": 'shift; exec "$@"',
+        "systemctl": f"""
+case "$1" in
+  is-active) case " {' '.join(active)} " in *" $3 "*) exit 0;; esac; exit 3;;
+  is-failed) case " {' '.join(failed)} " in *" $3 "*) exit 0;; esac; exit 1;;
+  start|restart|reset-failed) echo "$1 $2" >> "{calls}";;
+esac""",
+        # Each tick is one loop; stop the script after eight of them.
+        "sleep": f'echo x >> "{tmp_path}/ticks"; [ "$(wc -l < "{tmp_path}/ticks")" -lt 8 ] || kill "$PPID"',
+    }
+    for name, body in stubs.items():
+        (commands / name).write_text("#!/bin/bash\n" + body + "\n")
+        (commands / name).chmod(0o755)
+    subprocess.run(["bash", str(ROOT / "network_watchdog.sh")], timeout=30, capture_output=True,
+                   env={"PATH": f"{commands}:/usr/bin:/bin", "SWAP_MARKER": str(swap)})
+    return calls.read_text().split("\n")[:-1], swap.exists()
+
+
+GO = "go-librespot.service"
+
+
+def test_watchdog_revives_a_failed_receiver_once_per_backoff(tmp_path):
+    calls, _ = run_watchdog(tmp_path, failed=[GO])
+    assert calls == [f"reset-failed {GO}", f"start {GO}"]
+
+
+def test_watchdog_finishes_an_abandoned_handover(tmp_path):
+    calls, marker = run_watchdog(tmp_path, marker=True)
+    assert f"start {GO}" in calls and not marker
+
+
+def test_watchdog_leaves_deliberate_stops_and_the_fallback_alone(tmp_path):
+    assert run_watchdog(tmp_path)[0] == []
+    other = tmp_path / "fallback"
+    other.mkdir()
+    assert run_watchdog(other, active=["raspotify.service"], failed=[GO])[0] == []
