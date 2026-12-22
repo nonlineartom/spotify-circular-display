@@ -1851,6 +1851,8 @@
   const FLAG_STANDBY_CLOCK = FLAGS.get("standby") !== "off";
   const FLAG_BOOT = FLAGS.get("boot") === "1";
   const FLAG_REFLECT = FLAGS.get("reflect") === "1";
+  // ?spin=js draws every frame of the spin from the page, to compare on the Pi.
+  const FLAG_COMPOSITOR_SPIN = FLAGS.get("spin") !== "js";
   const FLAG_DIAGNOSTICS = FLAGS.get("diag") === "1";
   const REDUCED_MOTION = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const FLAG_AMBIENT = FLAGS.get("ambient") !== "off";
@@ -1922,6 +1924,7 @@
   let spinStartTime = 0;
   let spinStartSpeed = 0;
   let lastFrameTime = performance.now();
+  let cruise = null;        // {animation, from, period} while the compositor spins the record
 
   // Return-to-zero state
   let returningToZero = false;
@@ -2101,6 +2104,7 @@
       `failures    ${diagnostics.failures}`,
       `frame avg   ${diagnostics.frameAvgMs.toFixed(1)} ms`,
       `long frames ${diagnostics.frameDrops}`,
+      `spin        ${cruise ? "compositor" : "page"}`,
       `quality     ${diagnostics.quality}`,
       `motion      ${REDUCED_MOTION ? "reduced" : "full"}`,
       `backdrop    ${idleBackdrop.status()}`,
@@ -2552,6 +2556,7 @@
     scrollLyricsTo(0);
     void lyricsInner.offsetWidth;
     lyricsInner.style.transition = "";
+    scheduleAnimation(true);
   }
 
   // Scroll so the active line sits in the focus lane. Line heights vary
@@ -2594,6 +2599,45 @@
 
   function easeOutQuint(t) {
     return 1 - Math.pow(1 - t, 5);
+  }
+
+  // ── Cruise — steady spin on the compositor ──
+  // At constant speed the record is one infinite animation that needs no page
+  // frames, so it stays smooth through slow scripts and leaves the Pi's main
+  // thread nearly idle. The page draws only what changes: starting, stopping,
+  // flips, twists, 33⅓ ↔ 45 and the shelf.
+  function spinIsSteady() {
+    return FLAG_COMPOSITOR_SPIN && spinTarget === 1 && spinSpeed === 1 && rpmCurrent === rpmTarget &&
+      minimizeProg === 0 && !flipStartTime && !state.browsing && !state.tracklisting && !utilityPanelOpen &&
+      !(mtGesture && mtGesture.mode === "twist");
+  }
+
+  function startCruise() {
+    // Rotating about a point WOBBLE_PX off centre is the same orbit that
+    // applyVinylTransform draws.
+    const at = angle => `rotate(${angle.toFixed(2)}deg) translate(${WOBBLE_PX}px, 0px)`;
+    const period = 60000 / rpmCurrent;
+    const animation = vinyl.animate(
+      { transform: [at(currentAngle), at(currentAngle + 360)] },
+      { duration: period, iterations: Infinity });
+    animation.startTime = document.timeline.currentTime; // no pending frame: join at this angle now
+    cruise = { animation, from: currentAngle, period };
+  }
+
+  function platterAngle() {
+    if (!cruise) return currentAngle;
+    return (cruise.from + (cruise.animation.currentTime || 0) / cruise.period * 360) % 360;
+  }
+
+  // Hand the record back to the page at exactly the angle it has reached.
+  // Call before changing currentAngle anywhere outside animate().
+  function endCruise() {
+    if (!cruise) return;
+    currentAngle = platterAngle();
+    const { animation } = cruise;
+    cruise = null;
+    applyVinylTransform(performance.now());
+    animation.cancel();
   }
 
   function applyVinylTransform(now) {
@@ -2851,6 +2895,12 @@
   // ── Animation loop ──
   let animationRaf = null;
   let animationWakeTimer = null;
+  let frameFollowsFrame = false; // the pending frame directly follows a drawn one
+  // A cruising record draws no page frames, so ask for a short run of them now
+  // and then: quality-low still has to notice a panel that cannot keep up.
+  const FRAME_PROBE_MS = 3000;
+  let frameProbeUntil = 0;
+  let nextFrameProbeAt = 0;
   let standbyTimer = null;
   let frameWindowTotal = 0;
   let frameWindowCount = 0;
@@ -2861,35 +2911,51 @@
     if (utilityPanelOpen) return false;
     const minTarget = state.browsing ? 1 : 0;
     const crateMoving = crateTarget !== null && Math.abs(crateScroll - crateTarget) > 0.4;
-    return (!REDUCED_MOTION && platterRunning() && !state.tracklisting && !state.browsing) || !!flipStartTime ||
+    return (!REDUCED_MOTION && platterRunning() && !cruise && !state.tracklisting && !state.browsing) || !!flipStartTime ||
       !!(mtGesture && mtGesture.mode === "twist") || Math.abs(spinSpeed - spinTarget) > 0.001 || returningToZero ||
-      Math.abs(minimizeProg - minTarget) > 0.0015 || crateMoving;
+      Math.abs(minimizeProg - minTarget) > 0.0015 || crateMoving ||
+      (!!cruise && performance.now() < frameProbeUntil);
+  }
+
+  // Until the progress ring's next step, or the next lyric if that is sooner.
+  function msToNextUpdate() {
+    const now = performance.now();
+    const line = lyricsLines[currentLyricIdx + 1];
+    // Anything already overdue is not being drawn at the moment (a menu covers
+    // it), so it must not set the pace.
+    const due = [PROGRESS_DRAW_INTERVAL - (now - lastProgressDraw),
+      line && !state.stale ? line.time - (state.progressMs + now - state.lastUpdate) : 0].filter(ms => ms > 0);
+    return Math.max(4, Math.min(PROGRESS_DRAW_INTERVAL, ...due));
   }
 
   function scheduleAnimation(immediate) {
     if (screenDimmed || animationRaf !== null) return;
-    if (immediate && animationWakeTimer) {
+    const parked = animationWakeTimer !== null;
+    if (immediate && parked) {
       clearTimeout(animationWakeTimer);
       animationWakeTimer = null;
     }
     if (immediate || animationNeedsFullRate()) {
       // Only a loop that was parked starts a new clock. Resetting it between
       // frames lost the time spent drawing, so the platter ran slow.
-      if (performance.now() - lastFrameTime > 250) lastFrameTime = performance.now();
+      if (parked || performance.now() - lastFrameTime > 250) lastFrameTime = performance.now();
+      frameFollowsFrame = !immediate;
       animationRaf = requestAnimationFrame(animate);
       return;
     }
     if (animationWakeTimer) return;
     // Static paused/idle scenes only need a low-rate tick to notice the dim
     // deadline. Any input, poll or transition requests an immediate frame.
+    // A cruising record also needs its ring, clock and next lyric on time.
     const untilDim = utilityPanelOpen ? 1000 : Math.max(50, DIM_DELAY - (performance.now() - lastAwakeAt()));
     animationWakeTimer = setTimeout(() => {
       animationWakeTimer = null;
       if (!screenDimmed) {
         lastFrameTime = performance.now();
+        frameFollowsFrame = false;
         animationRaf = requestAnimationFrame(animate);
       }
-    }, Math.min(REDUCED_MOTION && state.isPlaying ? 250 : 1000, untilDim));
+    }, Math.min(cruise || (REDUCED_MOTION && state.isPlaying) ? msToNextUpdate() : 1000, untilDim));
   }
 
   function scheduleStandbyClock() {
@@ -2930,12 +2996,22 @@
     }
   }
 
+  function probeFrames(now) {
+    if (!cruise || now < nextFrameProbeAt) return;
+    frameProbeUntil = now + FRAME_PROBE_MS;
+    const unsettled = slowFrameWindows > 0 || diagnostics.quality !== "full";
+    nextFrameProbeAt = now + (unsettled ? 15000 : 60000);
+    frameWindowTotal = frameWindowCount = 0;
+  }
+
   function observeFrame(dt) {
     if (dt <= 0 || dt > 250) return;
     frameWindowTotal += dt;
     frameWindowCount++;
     if (dt > 40) diagnostics.frameDrops++;
-    if (frameWindowCount < 120) return;
+    // Two seconds of good frames, or as many as a slow panel managed: a probe
+    // is too short for a struggling one to reach the full count.
+    if (frameWindowCount < 120 && frameWindowTotal < 2500) return;
     diagnostics.frameAvgMs = frameWindowTotal / frameWindowCount;
     if (diagnostics.frameAvgMs > 24) {
       slowFrameWindows++;
@@ -2958,9 +3034,14 @@
 
   function animate(now) {
     animationRaf = null;
-    const dt = now - lastFrameTime;
+    const dt = Math.max(0, now - lastFrameTime);
     lastFrameTime = now;
-    observeFrame(dt);
+    if (frameFollowsFrame) observeFrame(dt);
+    let spinDt = dt;
+    if (cruise && !spinIsSteady()) {
+      endCruise(); // already at this frame's angle
+      spinDt = 0;
+    }
 
     // --- Screen dim / wake — decided first so a dimmed screen can skip all
     // rendering. Dimming only happens when not playing and after genuine user
@@ -2997,7 +3078,7 @@
       // square cover the right way up), coupled to the shrink progress.
       const e = REDUCED_MOTION ? 1 : easeOutQuint(Math.min(1, minimizeProg));
       currentAngle = browseStartAngle + (browseTargetAngle - browseStartAngle) * e;
-    } else if (!state.tracklisting) {
+    } else if (!state.tracklisting && !cruise) {
       // (While the tracklist is up the record is held still — see below — so the
       // blurred platter stays a cached layer instead of re-rasterising each
       // frame as it spins. Through the blur the freeze is imperceptible.)
@@ -3042,17 +3123,21 @@
         // Ease toward the target RPM so a 33⅓ ↔ 45 change reads as the
         // platter motor catching up, not a snap.
         if (rpmCurrent !== rpmTarget) {
-          rpmCurrent += (rpmTarget - rpmCurrent) * Math.min(1, dt / RPM_EASE_MS);
+          rpmCurrent += (rpmTarget - rpmCurrent) * Math.min(1, spinDt / RPM_EASE_MS);
           if (Math.abs(rpmCurrent - rpmTarget) < 0.02) rpmCurrent = rpmTarget;
         }
         // Returning from the shelf the platter never stopped, so its speed
         // follows the cover rounding back into a record, not the motor ramp.
-        currentAngle += ((rpmCurrent * 360) / 60000) * dt * spinSpeed * (1 - minimizeProg);
+        currentAngle += ((rpmCurrent * 360) / 60000) * spinDt * spinSpeed * (1 - minimizeProg);
         currentAngle %= 360;
       }
     }
 
-    applyVinylTransform(now);
+    probeFrames(now);
+    if (!cruise) {
+      applyVinylTransform(now);
+      if (spinIsSteady()) startCruise();
+    }
     if (minimizeProg !== lastMinimizeProg) {
       applyMinimizeMorph();
       lastMinimizeProg = minimizeProg;
@@ -3062,8 +3147,11 @@
     // hidden under the scrim — skip the per-frame canvas redraws so the
     // platter stays a cached layer (keeps the panel at 60fps).
     if (!state.tracklisting) {
-      updateProgressRing(now); // progress ring
-      updateLyrics(now);       // lyrics
+      // The frame's own timestamp can fall just before the moment the timer
+      // woke for, which would put a due lyric off until the next wake.
+      const drawnAt = performance.now();
+      updateProgressRing(drawnAt); // progress ring
+      updateLyrics(drawnAt);       // lyrics
       updateCrate(now, dt);    // crate glide/snap
     }
     scheduleAnimation();
@@ -4049,6 +4137,7 @@
 
   function enterBrowse() {
     if (state.browsing || !state.trackId) return;
+    endCruise();
     state.browsing = true;
     viewport.classList.add("browsing");
     // Decelerate the record to a stop at the nearest upright position, so it
@@ -4408,6 +4497,7 @@
     tlEl.classList.add("visible");
     tlEl.setAttribute("aria-hidden", "false");
     tlEl.focus({ preventScroll: true });
+    scheduleAnimation(true); // hold the record still behind the list
     // Progressive disclosure: the gesture hint retires after 3 viewings.
     try {
       const seen = +(localStorage.tlHintSeen || 0);
@@ -4883,6 +4973,7 @@
       if (r.ok) {
         state.progressMs = positionMs;
         state.lastUpdate = performance.now();
+        scheduleAnimation(true);
         setTimeout(poll, 400);
         return;
       }
@@ -5470,7 +5561,7 @@
       seekBase: currentProgressMs(),
       seekPreview: null,
       volBase: state.volume,
-      angleBase: currentAngle,
+      angleBase: platterAngle(),
       startPts: ids.map(id => ({ ...activePointers.get(id) })),
     };
   }
@@ -5512,6 +5603,7 @@
 
     if (mtGesture.mode === "twist") {
       // The record follows your fingers — DJ-style.
+      endCruise();
       returningToZero = false;
       currentAngle = (currentAngle + stepA + 360) % 360;
       scheduleAnimation(true);
@@ -6330,6 +6422,7 @@
     artworkEl.classList.remove("art-changing");
     progressCanvas.classList.remove("flip-hidden"); sheenEl.classList.remove("flip-hidden");
     discFace.style.transform = "";
+    endCruise();
     currentAngle = 0; returningToZero = false;
     minimizeProg = 0; lastMinimizeProg = 0; applyMinimizeMorph();
     platter.classList.add("no-transition"); platter.style.transform = "";

@@ -520,7 +520,7 @@ def test_reduced_motion_and_static_scenes_do_not_run_full_rate():
     assert "minimizeProg = minTarget" in INDEX
     assert "function animationNeedsFullRate()" in INDEX
     assert "animationWakeTimer = setTimeout" in INDEX
-    assert "REDUCED_MOTION && state.isPlaying ? 250 : 1000" in INDEX
+    assert "cruise || (REDUCED_MOTION && state.isPlaying) ? msToNextUpdate() : 1000" in INDEX
     assert "!state.tracklisting && !state.browsing" in INDEX
     assert "scheduleAnimation(true)" in INDEX.split("function startRecordFlip", 1)[1].split(
         "function stageArtworkBundle", 1
@@ -659,6 +659,7 @@ def test_kiosk_pages_always_offer_a_way_back_to_the_player():
 _PLATTER = "\n".join((
     "const REDUCED_MOTION = false, SPIN_RAMP = 4000;let clock = 1000;const performance = {now:() => clock};",
     "let spinTarget = 1, spinSpeed = 1, spinStartSpeed = 1, spinStartTime = 0, returningToZero = false;",
+    "let cruise = null, frameProbeUntil = 0;function endCruise() {}",
     "let currentAngle = 200, browseStartAngle = 0, browseTargetAngle = 0, browseTimer = null;",
     "function scheduleAnimation() {} function updateShelf() {} function armBrowseTimeout() {}",
     "const list = {add(){},remove(){}}, viewport = {classList:list}, shelf = {classList:list};",
@@ -704,7 +705,7 @@ def test_a_lost_connection_or_buffering_does_not_restart_or_freeze_the_record():
 def test_animation_clock_keeps_the_time_spent_drawing():
     _run_node("\n".join((
         "let clock = 1000, lastFrameTime = 1000, animationRaf = null, animationWakeTimer = null;",
-        "const performance = {now:() => clock};let screenDimmed = false;",
+        "const performance = {now:() => clock};let screenDimmed = false, frameFollowsFrame = false;",
         "function requestAnimationFrame() {return 1;} function animate() {} function animationNeedsFullRate() {return true;}",
         _js_function("scheduleAnimation"),
         "clock = 1009;scheduleAnimation();",
@@ -712,6 +713,102 @@ def test_animation_clock_keeps_the_time_spent_drawing():
         "animationRaf = null;clock = 9000;scheduleAnimation(true);",
         "if (lastFrameTime !== 9000) throw new Error('a parked loop must not jump');",
     )))
+
+
+CRUISE_HARNESS = "\n".join((
+    "let clock = 1000;const performance = {now:() => clock};",
+    "const document = {timeline:{currentTime:1000}};",
+    "const FLAG_COMPOSITOR_SPIN = true, WOBBLE_PX = 0.7, REDUCED_MOTION = false;",
+    "const state = {isPlaying:true, browsing:false, tracklisting:false, stale:false, progressMs:0, lastUpdate:1000};",
+    "let currentAngle = 350, spinTarget = 1, spinSpeed = 1, rpmCurrent = 100 / 3, rpmTarget = 100 / 3;",
+    "let minimizeProg = 0, flipStartTime = 0, utilityPanelOpen = false, mtGesture = null, cruise = null;",
+    "let drawn = [], cancelled = 0, frames = null;",
+    "const vinyl = {animate:(keyframes, timing) => {frames = {keyframes, timing};"
+    "return {startTime:null, currentTime:0, cancel:() => cancelled++};}};",
+    "function applyVinylTransform() {drawn.push(currentAngle);}",
+    "function near(a, b) {return Math.abs(a - b) < 0.01;}",
+))
+
+
+def test_steady_spin_hands_over_to_the_compositor_and_back_without_a_jump():
+    _run_node("\n".join((
+        CRUISE_HARNESS,
+        *(_js_function(name) for name in ("spinIsSteady", "startCruise", "platterAngle", "endCruise")),
+        "if (!spinIsSteady()) throw new Error('full speed is steady');",
+        "startCruise();",
+        "if (!near(frames.timing.duration, 1800) || frames.timing.iterations !== Infinity) throw new Error('wrong speed');",
+        "if (!frames.keyframes.transform[0].startsWith('rotate(350.00deg)')) throw new Error('jumped on the way in');",
+        "if (!frames.keyframes.transform[1].startsWith('rotate(710.00deg)')) throw new Error('must be one whole turn');",
+        "cruise.animation.currentTime = 1800 * 1000 + 450;",
+        "if (!near(platterAngle(), 80)) throw new Error('lost the angle');",
+        "endCruise();endCruise();",
+        "if (!near(currentAngle, 80) || !near(drawn[0], 80)) throw new Error('jumped on the way out');",
+        "if (cancelled !== 1 || cruise !== null) throw new Error('left the animation running');",
+    )))
+
+
+def test_anything_that_moves_the_record_differently_ends_the_steady_spin():
+    _run_node("\n".join((
+        CRUISE_HARNESS, _js_function("spinIsSteady"),
+        "const changes = {stop:() => {spinTarget = 0;}, ramp:() => {spinSpeed = 0.5;}, single:() => {rpmTarget = 45;},",
+        "  flip:() => {flipStartTime = 1;}, shelf:() => {state.browsing = true;}, morph:() => {minimizeProg = 0.2;},",
+        "  tracks:() => {state.tracklisting = true;}, menu:() => {utilityPanelOpen = true;}, twist:() => {mtGesture = {mode:'twist'};}};",
+        "for (const [name, change] of Object.entries(changes)) {",
+        "  spinTarget = spinSpeed = 1;rpmTarget = rpmCurrent;flipStartTime = minimizeProg = 0;",
+        "  state.browsing = state.tracklisting = utilityPanelOpen = false;mtGesture = null;",
+        "  if (!spinIsSteady()) throw new Error('bad reset');",
+        "  change();if (spinIsSteady()) throw new Error(name + ' kept cruising');",
+        "}",
+    )))
+    # These set currentAngle from outside the frame loop, so they take it back first.
+    assert _js_function("enterBrowse").index("endCruise()") < _js_function("enterBrowse").index("browseStartAngle =")
+    gesture = _js_function("processMtGesture")
+    assert gesture.index("endCruise()") < gesture.index("currentAngle = (")
+    launch = _js_function("prepareExplorerPlayback")
+    assert launch.index("endCruise()") < launch.index("currentAngle = 0")
+
+
+def test_cruising_wakes_for_the_ring_and_the_next_lyric_only():
+    _run_node("\n".join((
+        CRUISE_HARNESS,
+        "const PROGRESS_DRAW_INTERVAL = 250;let lastProgressDraw = 1000, currentLyricIdx = 0;",
+        "let lyricsLines = [{time:0}, {time:5000}];",
+        _js_function("msToNextUpdate"),
+        "if (msToNextUpdate() !== 250) throw new Error('ring step');",
+        "lyricsLines[1].time = 90;if (msToNextUpdate() !== 90) throw new Error('lyric should be on time');",
+        # A menu covers the ring and lyrics, so both stay overdue: no busy loop.
+        "clock = 60000;if (msToNextUpdate() !== 250) throw new Error('overdue work must not spin the page');",
+    )))
+
+
+def test_cruising_still_samples_frame_times_for_the_quality_fallback():
+    _run_node("\n".join((
+        CRUISE_HARNESS,
+        "const FRAME_PROBE_MS = 3000;let frameProbeUntil = 0, nextFrameProbeAt = 0, slowFrameWindows = 0;",
+        "let frameWindowTotal = 9, frameWindowCount = 9;const diagnostics = {quality:'full'};",
+        _js_function("probeFrames"),
+        "probeFrames(1000);if (frameProbeUntil !== 0) throw new Error('only while cruising');",
+        "cruise = {};probeFrames(1000);",
+        "if (frameProbeUntil !== 4000 || nextFrameProbeAt !== 61000 || frameWindowCount) throw new Error('no sample');",
+        "slowFrameWindows = 1;probeFrames(61000);",
+        "if (nextFrameProbeAt !== 76000) throw new Error('a slow result needs a prompt second look');",
+    )))
+
+
+def test_a_short_sample_is_enough_to_notice_a_slow_panel():
+    _run_node("\n".join((
+        "let frameWindowTotal = 0, frameWindowCount = 0, slowFrameWindows = 0, fastFrameWindows = 0;",
+        "const diagnostics = {quality:'full', frameDrops:0};const viewport = {classList:{add(){}, remove(){}}};",
+        "function renderDiagnostics() {}",
+        _js_function("observeFrame"),
+        # Two three-second probes at 25 frames a second, each starting afresh.
+        "for (let probe = 0; probe < 2; probe++) {",
+        "  frameWindowTotal = frameWindowCount = 0;for (let i = 0; i < 75; i++) observeFrame(40);}",
+        "if (diagnostics.quality !== 'reduced') throw new Error('a slow panel went unnoticed');",
+    )))
+    # A wake for a due lyric must not judge it by the earlier frame timestamp.
+    frame = _js_function("animate")
+    assert "drawnAt = performance.now()" in frame and "updateLyrics(drawnAt)" in frame
 
 
 def test_skipping_within_an_album_keeps_the_cover_that_is_still_loading():

@@ -28,7 +28,7 @@ the last account that authorized the display.
   alongside house picks and your own collection. Opening a record never interrupts playback.
 - A **Controls** drawer for transport, seek, volume, brightness and album tracks,
   plus an owner page for Spotify pairing, lighting and device health.
-- Delta-time 33⅓/45 RPM rotation with four-second motor ramps, artwork flips,
+- 33⅓/45 RPM rotation on the graphics chip, with four-second motor ramps, artwork flips,
   return-to-zero pause and frame-time-based quality reduction.
 - Single-, two- and three-finger gestures for skip, pause, seek, volume, crate,
   tracklist and hardware display brightness.

@@ -6,6 +6,15 @@ numbers, so audit remediation is recorded under `Unreleased`.
 
 ## Unreleased
 
+### Changed
+
+- Steady playback now spins the record on the graphics chip instead of redrawing
+  it from the page 60 times a second, so it stays smooth when the page is busy
+  and leaves the Pi's processor much less to do. The page still draws starts,
+  stops, flips, twists and 33⅓ ↔ 45 changes, and hands over at the same angle.
+  Add `?spin=js` to the display address to compare with the old method; the
+  diagnostics panel shows which one is running.
+
 ### Fixed
 
 - Voice handover checks the household link before touching the receiver, always
