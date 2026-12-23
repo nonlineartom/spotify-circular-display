@@ -34,6 +34,7 @@ def client(tmp_path, monkeypatch):
     server.app.config.update(TESTING=True, SECRET_KEY="test-session", MAX_CONTENT_LENGTH=64 * 1024)
     server._rate_buckets.clear()
     server._pairing_tokens.clear()
+    server._pairing_receipts.clear()
     server._kiosk_pairing.update({
         "url": None,
         "digest": None,
@@ -458,6 +459,39 @@ def test_pairing_defaults_to_household_even_without_playlist_query(client, monke
     assert grant["reauthorize_at"] == server.reauthorization_deadline(
         grant["authorized_at"]
     )
+    # A successful scan is attributed to this QR code only, not every
+    # Settings page which happens to observe a receiver epoch change.
+    receipt = pairing["pairing_id"]
+    assert receipt and receipt not in pairing["join_url"]
+    assert web.get("/api/owner/overview").get_json()["last_linked_pairing_id"] == receipt
+    server._observe_receiver_identity("someone-else")
+    assert web.get("/api/owner/overview").get_json()["last_linked_pairing_id"] is None
+
+
+def test_guest_link_cannot_replace_household_or_clear_history(client, monkeypatch):
+    web, path = client
+    enable_phone_pairing(path)
+    server._observe_receiver_identity("receiver-user")
+    # Mint a link before the household account is known. A second check at
+    # persistence time must protect this account even with a live old link.
+    link = web.post("/api/auth/pairing", json={"profile_kind": "guest"}).get_json()
+    phone_get(web, urlsplit(link["join_url"]).path)
+    state = parse_qs(urlsplit(phone_get(web, "/login").location).query)["state"][0]
+    server._persist_profile_grant({
+        "account_id": "account-stable", "refresh_token": "long-term",
+        "kind": "household", "display_name": "Member",
+    }, "receiver-user")
+    before = path.read_bytes()
+    denied = web.post("/api/auth/pairing", json={"profile_kind": "guest"})
+    assert denied.status_code == 409 and denied.get_json()["code"] == "household_linked"
+    monkeypatch.setattr(server._http, "get", spotify_get_for_identity())
+    monkeypatch.setattr(server._http, "post", lambda *a, **kw: FakeResponse(payload={
+        "access_token": "temporary", "refresh_token": "guest", "expires_in": 3600,
+    }))
+    monkeypatch.setattr(server, "_forget_spins", lambda *_: pytest.fail("history erased"))
+    callback = phone_get(web, f"/callback?code=abc&state={state}")
+    assert callback.status_code == 409 and callback.get_json()["code"] == "household_linked"
+    assert path.read_bytes() == before and not len(server._pairing_receipts)
 
 
 def test_owner_can_explicitly_mint_a_bounded_guest_pairing(client, monkeypatch):
@@ -959,6 +993,42 @@ def test_wled_update_preserves_bounded_render_fields_atomically(client):
     assert json.loads(config_path.read_text())["wled"]["devices"] == [device]
     assert os.stat(config_path).st_mode & 0o777 == 0o600
     assert web.get("/api/wled/status").get_json()["devices"] == [device]
+
+
+def test_lighting_editor_detects_concurrent_writes_and_removes_last_light(client):
+    web, path = client
+    initial = web.get("/api/wled/status").get_json()["revision"]
+    body = {"devices": [{"host": "desk.local"}], "enabled": True, "revision": initial}
+    first = web.post("/api/wled/devices", json=body)
+    assert first.status_code == 200 and first.get_json()["revision"] != initial
+    saved = path.read_bytes()
+    conflict = web.post("/api/wled/devices", json={**body, "devices": []})
+    assert conflict.status_code == 409 and conflict.get_json()["code"] == "lighting_changed"
+    assert path.read_bytes() == saved
+    server.update_config(lambda cfg: cfg.update(guest_session_hours=2))
+    second = web.post("/api/wled/devices", json={
+        "devices": [], "enabled": True, "revision": first.get_json()["revision"],
+    })
+    assert second.status_code == 200
+    assert second.get_json()["revision"] == web.get("/api/wled/status").get_json()["revision"]
+    assert json.loads(path.read_text())["wled"]["enabled"] is False
+    assert web.post("/api/wled/devices", json={"devices": [
+        {"host": "Desk.local"}, {"host": "desk.local"},
+    ]}).status_code == 400
+
+
+def test_lighting_status_only_reports_active_hue_when_fresh(client, tmp_path, monkeypatch):
+    web, _ = client
+    path = tmp_path / "wled-runtime.json"
+    monkeypatch.setattr(server, "WLED_STATUS_FILE", str(path))
+    for age, expected in [(1, True), (60, False)]:
+        path.write_text(json.dumps({
+            "schema_version": 1, "updated_unix": time.time() - age,
+            "hue_follow": {"device": "desk.local", "light_id": 5, "active": True, "rgb": [0, 0, 0]},
+        }))
+        assert web.get("/api/wled/status").get_json()["hue_follow"] == {
+            "host": "desk.local", "active": expected, "enabled": True, "light_id": 5, "stale": not expected,
+        }
 
 
 def test_wled_discovery_is_owner_scoped_and_requests_scan(client, monkeypatch):

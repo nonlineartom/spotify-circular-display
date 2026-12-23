@@ -10,3 +10,15 @@
 .touch-key-actions .touch-key { font-size:17px; flex-basis:83px; }
 .touch-key-actions .touch-key-space { flex-basis:235px; }
 .touch-key-actions .touch-key-done { flex-basis:168px; background:#e8c9a6; border-color:#e8c9a6; color:#211c17; }
+.touch-keyboard.number-pad:not([hidden]) {
+  display:grid; grid-template-columns:repeat(3,1fr) 1.4fr;
+  width:min(100%,570px); margin-inline:auto; gap:10px;
+}
+.number-pad .number-zero { grid-area:4/2; }
+.number-pad .touch-key-backspace { grid-area:1/4; }
+.number-pad .number-clear { grid-area:2/4; }
+.number-pad .touch-key-done {
+  grid-area:3/4/5; height:100%; background:var(--panel-gold,#e9bf84);
+  border-color:transparent; color:#211c17; font-weight:600;
+}
+.number-pad .touch-key[aria-label="Decimal point"] { grid-area:4/3; }

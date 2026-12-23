@@ -1,243 +1,92 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Connect to Pi Display</title>
-<link rel="stylesheet" href="/static/fonts.css">
-<style>
-  *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
-
-  body {
-    font-family: 'Montserrat', sans-serif;
-    background: #0a0a0a;
-    color: #fff;
-    min-height: 100vh;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-    -webkit-font-smoothing: antialiased;
+{% extends "phone-message.html" %}
+{% block title %}Play on Pi Display{% endblock %}
+{% block styles %}
+  ol { text-align: left; padding: 0; margin: 0; list-style: none; counter-reset: step; }
+  li { display: flex; align-items: center; gap: 16px; border-top: 1px solid #ffffff29; padding: 16px 0; counter-increment: step; }
+  li::before {
+    content: counter(step); flex: none; display: grid; place-items: center;
+    width: 32px; height: 32px; border-radius: 50%; background: #e9bf84; color: #251f16;
+    font-size: 16px; font-weight: 650;
   }
-
-  .card {
-    max-width: 400px;
-    width: 100%;
-    text-align: center;
-  }
-
-  .check-icon {
-    width: 64px; height: 64px;
-    border-radius: 50%;
-    background: #1DB954;
-    margin: 0 auto 20px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .check-icon svg {
-    width: 32px; height: 32px;
-    fill: none;
-    stroke: #000;
-    stroke-width: 3;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-
-  .vinyl-icon {
-    width: 80px;
-    height: 80px;
-    border-radius: 50%;
-    border: 3px solid #333;
-    margin: 0 auto 24px;
-    position: relative;
-    background: radial-gradient(circle, #1a1a1a 20%, transparent 20%),
-                repeating-radial-gradient(circle, transparent, transparent 4px, rgba(255,255,255,0.03) 4px, rgba(255,255,255,0.03) 5px);
-  }
-  .vinyl-icon::after {
-    content: '';
-    position: absolute;
-    top: 50%; left: 50%;
-    transform: translate(-50%, -50%);
-    width: 10px; height: 10px;
-    border-radius: 50%;
-    background: #333;
-  }
-
-  h1 {
-    font-size: 22px;
-    font-weight: 500;
-    margin-bottom: 8px;
-    letter-spacing: -0.3px;
-  }
-
-  .subtitle {
-    font-size: 14px;
-    color: #888;
-    margin-bottom: 36px;
-    font-weight: 300;
-  }
-
-  .steps {
-    text-align: left;
-    list-style: none;
-    counter-reset: step;
-  }
-
-  .steps li {
-    counter-increment: step;
-    display: flex;
-    align-items: flex-start;
-    gap: 16px;
-    padding: 16px 0;
-    border-top: 1px solid #1a1a1a;
-  }
-  .steps li:last-child {
-    border-bottom: 1px solid #1a1a1a;
-  }
-
-  .steps li::before {
-    content: counter(step);
-    flex-shrink: 0;
-    width: 28px; height: 28px;
-    border-radius: 50%;
-    background: #1DB954;
-    color: #000;
-    font-weight: 600;
-    font-size: 13px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    margin-top: 2px;
-  }
-
-  .step-text {
-    font-size: 15px;
-    line-height: 1.5;
-    font-weight: 300;
-  }
-  .step-text strong {
-    font-weight: 500;
-    color: #fff;
-  }
-  .step-text .dim {
-    color: #888;
-    font-size: 13px;
-  }
-
-  .footer {
-    margin-top: 32px;
-    font-size: 12px;
-    color: #555;
-    font-weight: 300;
-  }
-
-  .spotify-green { color: #1DB954; }
-
-  .back-link {
-    display: inline-flex;
-    align-items: center;
-    min-height: 48px;
-    margin-top: 20px;
-    padding: 0 24px;
-    border: 1px solid #444;
-    border-radius: 999px;
-    color: #fff;
-    font-size: 15px;
-    text-decoration: none;
-  }
-
-  .hidden { display: none; }
-</style>
-</head>
-<body>
-  <div class="card">
-    <!-- Success state (legacy OAuth fallback) -->
-    <div id="success" class="hidden">
-      <div class="check-icon">
-        <svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
-      </div>
-      <h1><span class="spotify-green">Your crate is linked</span></h1>
-      <p class="subtitle household-copy">Your library follows you on Pi Display</p>
-      <p class="subtitle guest-copy hidden">Your library is on Pi Display for this visit. Guest access ends by itself.</p>
-
-      <ol class="steps">
-        <li>
-          <div class="step-text">
-            Keep playing on <strong class="spotify-green">Pi Display</strong> from Spotify
-          </div>
-        </li>
-        <li>
-          <div class="step-text">
-            Open the record shelf to browse <strong>your playlists and saved albums</strong>
-          </div>
-        </li>
-        <li>
-          <div class="step-text">
-            If another listener takes over, the shelf switches to their crate or safe house picks
-          </div>
-        </li>
-      </ol>
-    </div>
-
-    <!-- Default state (instructions) -->
-    <div id="instructions">
-      <div class="vinyl-icon"></div>
-      <h1>Play on <span class="spotify-green">Pi Display</span></h1>
-      <p class="subtitle">Each listener controls it from Spotify on this network</p>
-
-      <ol class="steps">
-        <li>
-          <div class="step-text">
-            Open <strong>Spotify</strong> on your phone or computer
-          </div>
-        </li>
-        <li>
-          <div class="step-text">
-            Tap the <strong>devices icon</strong>
-            <br><span class="dim">Bottom of the now-playing screen</span>
-          </div>
-        </li>
-        <li>
-          <div class="step-text">
-            Select <strong class="spotify-green">Pi Display</strong>
-            <br><span class="dim">It appears automatically on your network</span>
-          </div>
-        </li>
-        <li>
-          <div class="step-text">
-            <strong>Play music</strong> &mdash; the display updates instantly
-          </div>
-        </li>
-        <li>
-          <div class="step-text">
-            To browse your library on the display, use its <strong>Link your Spotify crate</strong> prompt
-            <br><span class="dim">Unlinked listeners see house picks, not another account’s library</span>
-          </div>
-        </li>
-      </ol>
-    </div>
-
-    <p class="footer">
-      Spotify Premium required for Spotify Connect playback
-    </p>
-    <!-- The kiosk has no browser controls. Phones reach this page through the
-         pairing address, which does not serve the player. -->
-    <a id="back-to-player" class="back-link hidden" href="/">&larr; Back to player</a>
-  </div>
-
-  <script>
-    if (['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) {
-      document.getElementById('back-to-player').classList.remove('hidden');
+  strong { font-weight: 600; }
+  .back-link { margin-top: 24px; }
+  #back-to-settings { display: none; }
+  @media (min-width: 800px) and (min-aspect-ratio:9/10) and (max-aspect-ratio:11/10) {
+    .kiosk main { width: 62vmin; max-height: 60vmin; overflow-y: auto; font-size: 23px; }
+    .kiosk .mark { display: none; }
+    .kiosk h1 { font-size: 38px; }
+    .kiosk #instructions h1 {
+      position: fixed; left: 50%; top: 14.815%; transform: translate(-50%,-50%);
+      max-width: calc(48.15vmin - 80px); width: 100%;
     }
-    if (new URLSearchParams(location.search).get('auth') === 'ok') {
+    .kiosk .note { font-size: 20px; }
+    .kiosk li { padding: 24px 0; gap: 24px; }
+    .kiosk li::before { width: 44px; height: 44px; font-size: 22px; }
+    .kiosk .back-link, .kiosk #back-to-settings {
+      display: flex; position: fixed; top: 14.815%; transform: translate(-50%,-50%); margin: 0;
+      width: 68px; height: 68px; padding: 0; background: #ffffff08;
+      color: #faf6ee; border: 1px solid #ffffff29;
+    }
+    .kiosk .back-link { left: calc(50% + 24.075vmin); }
+    .kiosk #back-to-settings { left: calc(50% - 24.075vmin); }
+    .kiosk svg { width: 34px; height: 34px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  }
+{% endblock %}
+{% block content %}
+  <section id="success" class="hidden">
+    <h1>Your library is linked</h1>
+    <p class="household-copy">Your music will be here whenever you play on Pi Display.</p>
+    <p class="guest-copy hidden">Your library is here for this visit. Guest access ends by itself.</p>
+    <p>Tap <strong>Library</strong> on the display to browse playlists and saved albums.</p>
+    <p class="note">When another listener takes over, the display shows their library or House picks.</p>
+  </section>
+  <section id="instructions">
+    <h1>Play on Pi Display</h1>
+    <p>Connect to the same network as the display.</p>
+    <ol>
+      <li><span>Start a song in <strong>Spotify</strong> on your phone or computer.</span></li>
+      <li><span>Open <strong>Devices</strong> in the player and select <strong>Pi Display</strong>.</span></li>
+      <li><span>To browse your library, open <strong>Controls → Settings → People</strong> on the display and scan a link. You can also open the address on the record shelf.</span></li>
+    </ol>
+    <p class="note">You can play without linking your library. Unlinked listeners see House picks.</p>
+  </section>
+  <a id="back-to-settings" class="back-link" aria-label="Back to Settings" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 5 8 12l7 7"/></svg></a>
+  <a id="back-to-player" class="back-link hidden" href="/"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></a>
+{% endblock %}
+{% block scripts %}
+  <script>
+    const query = new URLSearchParams(location.search);
+    if (['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) {
+      document.body.classList.add('kiosk');
+      const close = document.getElementById('back-to-player');
+      close.classList.remove('hidden');
+      close.setAttribute('aria-label', 'Close to player');
+      const back = document.getElementById('back-to-settings');
+      if (query.get('from') === 'settings') {
+        back.hidden = false;
+        const origin = query.get('return');
+        back.href = '/owner' + (['controls','library'].includes(origin) ? '?from=' + origin : '') + '#health';
+      }
+      let timer;
+      function resetReturn() {
+        clearTimeout(timer);
+        timer = setTimeout(() => location.assign('/'), 5 * 60 * 1000);
+      }
+      for (const event of ['pointerdown','keydown','scroll']) {
+        document.addEventListener(event, resetReturn, {capture:true,passive:true});
+      }
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') location.assign(back.hidden ? '/' : back.href);
+      });
+      resetReturn();
+    }
+    if (query.get('auth') === 'ok') {
       document.getElementById('success').classList.remove('hidden');
       document.getElementById('instructions').classList.add('hidden');
-      if (new URLSearchParams(location.search).get('kind') === 'guest') {
+      if (query.get('kind') === 'guest') {
         document.querySelector('.household-copy').classList.add('hidden');
         document.querySelector('.guest-copy').classList.remove('hidden');
       }
     }
   </script>
-</body>
-</html>
+{% endblock %}

@@ -22,12 +22,11 @@ the last account that authorized the display.
 
 ## Highlights
 
-- A visible **Explore music** entry with a draggable, zoomable cover mosaic,
-  an optional grid, collection filters, search and album track selection.
-- **Discover** puts more albums from artists you've recently played first,
-  alongside house picks and your own collection. Opening a record never interrupts playback.
-- A **Controls** drawer for transport, seek, volume, brightness and album tracks,
-  plus an owner page for Spotify pairing, lighting and device health.
+- A shared **Library · Tracks · Controls** menu on the playing record.
+  Browse a shelf, grid or zoomable mosaic and search across the whole library.
+- A shared **Vinyl** collection with edition notes and reversible removal.
+- **Settings** for people, lighting and device health, with a touch keyboard on
+  the display and native fields on your phone.
 - 33⅓/45 RPM rotation on the graphics chip, with four-second motor ramps, artwork flips,
   return-to-zero pause and frame-time-based quality reduction.
 - Single-, two- and three-finger gestures for skip, pause, seek, volume, crate,
@@ -57,10 +56,12 @@ the last account that authorized the display.
 
 | Input | Action |
 |---|---|
-| Explore music | Browse the cover mosaic or grid, search and choose a record |
-| Controls | Open visible playback controls, sliders, album tracks and Settings |
+| Library | Browse sleeves and playlists, search and inspect a record |
+| Tracks | Browse the playing album, choose a track or see more by the artist |
+| Controls | Transport, seek, volume, supported screen brightness and Settings |
+| Centre sleeve on the idle shelf | Play the selected record or playlist |
 | Center tap / Space | Play or pause |
-| Left/right edge tap, swipe or arrow key | Previous/next |
+| Left/right arrow, horizontal swipe or arrow key | Previous/next. A tap on a hidden arrow reveals it first |
 | Two-finger twist | Seek; one full turn is 60 seconds |
 | Two-finger vertical drag | Playback volume |
 | Two-finger tap | Play or pause |
@@ -75,43 +76,34 @@ The compositor must deliver native multi-touch pointer events. See
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md) if gestures arrive as a single mouse
 pointer.
 
-### Explore music
+### Library and playback
 
-Tap **Explore music** at the bottom of the display. The round-cover mosaic is
-inspired by a watch app launcher: covers grow towards the centre and shrink and
-draw closer together near the edge as you drag. Swipes coast gently and spring
-back at the collection boundary. Pinch or use **+ / −** to zoom, and **Centre** to
-return to the middle. Tap a cover to inspect it. **Grid** offers
-a labelled alternative, and the arrow buttons reveal more records. Both layouts
-keep the number of decoded covers bounded.
-Reduced Motion keeps covers equally sized and removes coasting. See
-[motion research and implementation notes](docs/WATCH_GRID_MOTION.md).
+On the idle shelf, slide to a record and tap the centre sleeve labelled
+**Tap to play**. In **Library**, a tap opens a preview and playback continues.
+Choose **Play album**, **Play playlist** or an album track to start it.
+**Add to queue** appends album tracks in order. Browse playlist tracks in Spotify.
+If the receiver takes time to respond, the display waits for a playback update.
+Check Spotify before retrying an unconfirmed request.
 
-**Discover** brings deeper cuts from artists you've played to the front, then
-house picks and recent listens. Recent listens and deeper cuts appear only for a
-linked household account, from that account's own plays on this display; guests
-and unlinked listeners are never recorded. **Albums**, **Playlists** and **All records**
-keep familiar music easy to find (**All** shows everything). Search matches titles and artists within the
-selected collection. **Pick for me** opens a suggestion for inspection; it does
-not start music automatically.
+**All** puts recommendations first. **For you** includes personal mixes and
+weekly playlists. **Vinyl** is the shared [physical collection](docs/VINYLS.md).
+**More** opens other collections, **Surprise me** and the layout switcher.
+Recent listens and deeper cuts come from each linked household account's own
+history on this display. Guest and unlinked plays stay out of that history.
 
-**Vinyls** contains the physical record collection, with Spotify artwork and
-album links in both **Mosaic** and **Grid**. It is shared across listeners.
-Choose **Play album** to start a record or **Queue album** to append its tracks
-in order while the current music continues. Any unavailable album remains
-visible with an explanation. See the [vinyl inventory](docs/VINYLS.md) for
-collection setup and how to add more records.
+Use the magnifying glass to search titles and artists across collections.
+Matching records appear above the on-screen keys. Tap one or choose
+**Show results**. Unaccented spellings work, including "Bjork" for "Björk".
+Adding a physical record uses a separate Spotify search.
 
-Tap the search field to open the built-in touch keyboard: letters, numbers and
-symbols, Space, Backspace and Clear are all on screen. Matching records appear
-above the keys; tap one for details or **Show records** to return to the covers.
-No physical keyboard is needed. Search also matches unaccented spellings such as
-"Bjork" for "Björk".
+**Shelf** centres one sleeve, **Grid** shows labelled rows and **Mosaic**
+lets you drag or pinch around a collection. In Mosaic, use **+ / −** to zoom
+and **Centre** to return to the middle. Reduced Motion keeps covers equally
+sized and removes coasting. See [motion notes](docs/WATCH_GRID_MOTION.md).
 
-Use **Play album / Play playlist** to start a collection, or choose an individual
-track from an album. Playlist track browsing remains in Spotify. Discovery uses
-the shared collection and, for a linked household account, its own listening
-history on this display; this is not a general Spotify catalogue search.
+In **Controls**, drag horizontally to change volume or screen brightness,
+or step by five points using **− / +**. A single tap on a level track leaves
+the value alone. The song's seek bar still accepts a direct tap.
 
 ## Architecture
 
@@ -332,9 +324,13 @@ register that exact callback with Spotify:
 Generate a token with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`.
 `config.json` must remain mode `0600`.
 
-Open **Controls → Settings** on the display to manage its current library,
-create a guest pairing QR/link and adjust lighting. Text and numeric lighting
-fields open a built-in touch keyboard. QR codes are generated locally.
+Open the gear in **Controls**. **People** lists linked libraries, pairing and
+guest access. **Lights** holds the sync switch and individual light settings.
+**Device** shows service health and touch shortcuts. QR codes are generated
+locally. Pairing success is tied to the link on screen. To invite a guest,
+have them first select Pi Display in Spotify. The server protects an existing
+household profile against conversion to a temporary guest. Disconnecting a
+profile also removes that listener's local history.
 Remote owner access remains subject to the configured owner authentication and
 LAN HTTPS policy; the display itself is the primary settings entry point.
 
@@ -537,6 +533,12 @@ and power diagnostics.
 
 ## WLED
 
+In **Settings → Lights**, select a light to tune it or choose **Add a light**
+to find a device or enter it manually. Changes take effect on **Save changes**.
+Removing the last device switches sync off. If another screen saves first,
+the display keeps your draft and offers to reload the saved list. Note any
+edits you want to reapply before choosing **Discard & reload**.
+
 The kiosk requests WLED discovery only while idle. Its single-flight scanner is
 dormant without recent setup demand, caps each LAN batch at 512 total probes and
 retains a short TTL cache. Configuration accepts at most 16 devices and 2,048
@@ -613,7 +615,15 @@ venv/bin/python scripts/check_inline_js.py templates/index.html templates/join.h
 ./scripts/validate.sh
 ```
 
-For deterministic browser checks without a Spotify account or receiver:
+On a development machine with Python Playwright and Chromium installed, run
+the optional touch and phone checks. Both use disposable test data.
+
+```bash
+python3 scripts/check_display_ui.py --screenshots /tmp/display-preview
+python3 -m pytest -q tests/owner_browser.py
+```
+
+For manual browser checks without a Spotify account or receiver:
 
 ```bash
 MOCK_DISPLAY_PORT=5105 python3 scripts/run_mock_display.py

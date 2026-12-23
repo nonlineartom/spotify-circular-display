@@ -6,6 +6,7 @@
 <title>Spotify Vinyl Display</title>
 <link rel="preload" href="/static/fonts/montserrat-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/fonts.css">
+<link rel="stylesheet" href="/static/panel.css">
 <link rel="stylesheet" href="/static/explore.css">
 <link rel="stylesheet" href="/static/backdrop.css">
 <link rel="stylesheet" href="/static/touch-keyboard.css">
@@ -45,7 +46,7 @@
     --ui-accent-rgb: 240, 168, 104;
   }
 
-  /* ── Shared chip surface (gesture readout, WLED chip/toast, volume label) ── */
+  /* ── Shared chip surface (gesture readout, player status, volume label) ── */
   .chip {
     padding: 10px 20px;
     border-radius: var(--r-pill);
@@ -72,9 +73,7 @@
 
   .skip-btn,
   .crate-chip,
-  .tl-row,
-  #wled-chip,
-  #wled-modal li > button {
+  .tl-row {
     appearance: none;
     -webkit-appearance: none;
     border: 0;
@@ -84,9 +83,8 @@
     color: inherit;
   }
 
-  button:focus-visible,
-  [tabindex]:focus-visible {
-    outline: 3px solid var(--ui-accent);
+  :is(button, a, input, summary, [tabindex]):focus-visible {
+    outline: 3px solid var(--panel-gold);
     outline-offset: 4px;
   }
 
@@ -169,7 +167,7 @@
      the crate fills the screen beneath it. (The circle→square morph and
      spin-down are driven per-frame in JS; this just parks the layer.) */
   #viewport.browsing #platter {
-    transform: translateY(-392px) scale(0.224);
+    transform: translateY(-397px) scale(0.166);
     z-index: 36; /* lift the parked cover above the crate's depth veil */
   }
   /* Live pinch feedback must track the fingers, not ease behind them */
@@ -185,15 +183,9 @@
   #viewport.utility-open.library-play-entering.library-play-revealing #static-layer { opacity:1; transition:opacity 260ms ease; }
   .library-playback-flight { position:absolute; inset:0; z-index:90; overflow:hidden; pointer-events:none; transform-origin:0 0; }
   .library-playback-flight > img,.library-playback-flight > span { width:100%; height:100%; object-fit:cover; display:block; }
-  #viewport.browsing #pill,
-  #viewport.browsing #lyrics-wrap,
-  #viewport.browsing .skip-btn {
-    opacity: 0 !important;
-    pointer-events: none !important;
-  }
-  #viewport.browsing #pause-btn {
-    pointer-events: none;
-  }
+  #viewport.browsing #static-layer,
+  #viewport.tracklisting #static-layer,
+  #viewport.tracklisting #display-nav { visibility: hidden; }
   #viewport.browsing #shelf {
     transition: opacity 0.55s ease 0.12s, visibility 0.55s, transform 680ms var(--ease-glide);
   }
@@ -375,53 +367,42 @@
     height: calc(((var(--ring-radius) * 2) + 40px) * 1.24);
   }
 
-  /* ── Player info ── */
+  /* One static wash keeps type and dock legible over any rotating artwork. */
+  #viewport.playing #static-layer::before,
+  #shelf::after {
+    content: "";
+    position: absolute;
+    inset: 48% 0 0;
+    background: linear-gradient(transparent, rgba(12,13,12,.86) 35%, #10110ff7 62%);
+    pointer-events: none;
+  }
+  #shelf::after { z-index: 2; }
+
   #pill {
     position: absolute;
+    top: 683px;
     left: 50%;
-    bottom: 96px;
-    transform: translateX(-50%) translateY(12px);
-    width: fit-content;
-    min-width: 318px;
-    max-width: min(560px, calc(100vw - 260px));
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    z-index: 30;
-    pointer-events: auto;
-    background: rgba(5, 7, 8, 0.78);
-    border: 1px solid rgba(var(--ui-accent-rgb), 0.18);
-    border-radius: 22px;
-    box-shadow:
-      0 18px 42px rgba(0,0,0,0.46),
-      inset 0 1px 0 rgba(255,255,255,0.08);
-    padding: 15px 30px 17px;
+    width: 690px;
+    transform: translate(-50%, 8px);
+    text-align: center;
     opacity: 0;
-    transition: opacity var(--dur-med) ease, transform var(--dur-med) ease;
+    color: var(--panel-ink);
+    transition: opacity var(--dur-fast), transform var(--dur-fast);
   }
-  #pill.visible {
-    opacity: 1;
-    transform: translateX(-50%) translateY(0);
-  }
-
-  /* Subtle text shadow keeps the type legible over any artwork */
-  #pill-track, #pill-artist, #time-row {
-    text-shadow: 0 1px 3px rgba(0,0,0,0.5);
-  }
-
-  #pill-track {
-    font-size: 31px;
-    font-weight: 600;
-    line-height: 1.18;
+  #pill.visible { opacity: 1; transform: translate(-50%, 0); }
+  #pill-track, #pill-artist {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: min(500px, calc(100vw - 330px));
-    text-align: center;
-    padding-bottom: 2px;
-    transition: opacity 0.28s ease, transform 0.36s ease;
+    transition: opacity 0.2s, transform 0.25s ease;
   }
+  #pill-track {
+    font-size: 46px;
+    font-weight: 600;
+    line-height: 1.18;
+    letter-spacing: -.03em;
+  }
+
   /* Overflowing titles: right edge-fade instead of an ellipsis, plus ONE
      gentle marquee pass on track change (transform-only), then settle. */
   #pill-track .pt-inner { display: inline-block; }
@@ -441,16 +422,11 @@
   }
 
   #pill-artist {
-    margin-top: 7px;
-    font-size: 21px;
-    font-weight: 300;
-    color: rgba(255,255,255,0.86);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: min(470px, calc(100vw - 350px));
-    text-align: center;
-    transition: opacity 0.28s ease, transform 0.36s ease;
+    font-size: 27px;
+    font-weight: 450;
+    line-height: 1.3;
+    margin-top: 5px;
+    color: var(--panel-muted);
   }
 
   #pill.metadata-out #pill-track,
@@ -465,18 +441,22 @@
   }
 
   #time-row {
-    width: 100%;
-    min-width: 258px;
-    margin-top: 13px;
+    width: 590px;
+    margin: 14px auto 0;
     display: grid;
-    grid-template-columns: 48px 1fr 58px;
+    grid-template-columns: minmax(82px, max-content) 1fr minmax(82px, max-content);
     align-items: center;
-    gap: 13px;
-    font-size: 14px;
-    font-weight: 300;
-    color: rgba(255,255,255,0.68);
+    gap: 14px;
+    font-size: 20px;
+    font-weight: 500;
+    color: var(--panel-muted);
     font-variant-numeric: tabular-nums;
   }
+  /* Reserve this band for just one message. The title, controls and dock
+     never move when a connection or buffering notice comes and goes. */
+  #viewport.has-status #time-row { visibility: hidden; }
+  #viewport.has-status.playing:not(.browsing) .player-status { top: 786px; padding: 6px 14px; }
+  #viewport.utility-open .player-status, #viewport.tracklisting .player-status { display: none; }
 
   #time-elapsed {
     text-align: right;
@@ -487,26 +467,17 @@
   }
 
   #time-bar {
-    position: relative;
-    height: 4px;
+    height: 5px;
     overflow: hidden;
     border-radius: 999px;
-    background:
-      linear-gradient(to right, rgba(255,255,255,0.12), rgba(255,255,255,0.05));
-    box-shadow:
-      inset 0 1px 1px rgba(255,255,255,0.05),
-      0 1px 7px rgba(0,0,0,0.28);
+    background: #ffffff38;
   }
-
   #time-fill {
-    position: absolute;
-    inset: 0;
+    height: 100%;
     transform-origin: 0 50%;
     transform: scaleX(0);
+    background: var(--panel-gold);
     border-radius: inherit;
-    background:
-      linear-gradient(to right, rgba(var(--ui-accent-rgb), 0.75), rgba(255,255,255,0.96));
-    box-shadow: 0 0 16px rgba(var(--ui-accent-rgb), 0.30);
     transition: transform 0.38s linear;
   }
 
@@ -518,7 +489,7 @@
     z-index: 30;
     --swipe-strength: 0;
     width: 172px;
-    height: 360px;
+    height: 260px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -539,10 +510,10 @@
     transition: opacity var(--dur-fast) ease;
     pointer-events: none;
   }
-  .skip-btn.visible { opacity: 0.22; }
+  .skip-btn.visible { opacity: 1; }
   /* Quiet chrome: after 8s without a touch the arrows retire; any touch
      brings them back instantly (swipes work regardless of visibility). */
-  #viewport.controls-idle .skip-btn.visible { opacity: 0; }
+  #viewport.controls-idle .skip-btn.visible:not(:focus-visible) { opacity: 0; }
   .skip-btn.visible.dragging {
     opacity: calc(0.28 + var(--swipe-strength) * 0.62);
     transform: translateY(-50%) scale(calc(1 + var(--swipe-strength) * 0.08));
@@ -567,11 +538,15 @@
       rgba(255,255,255,0.10) 530px, rgba(0,0,0,0) 542px);
   }
   .skip-btn svg {
-    width: 58px;
-    height: 58px;
-    fill: rgba(255,255,255,0.78);
-    filter: drop-shadow(0 2px 10px rgba(0,0,0,0.65));
+    width: 94px; height: 94px;
+    border-radius: 50%;
+    padding: 23px;
+    background: #141312ca;
+    border: 1px solid #ffffff42;
+    fill: var(--panel-ink);
   }
+  .skip-btn:focus-visible { outline: none; }
+  .skip-btn:focus-visible svg { outline: 3px solid var(--panel-gold); }
   #pause-btn {
     position: absolute;
     top: 50%; left: 50%;
@@ -596,8 +571,8 @@
     left: 50%;
     transform: translateX(-50%);
     width: 720px;
-    height: 355px;
-    padding: 54px 52px 60px;
+    height: 360px;
+    padding: 0 52px;
     z-index: 28;
     pointer-events: none;
     overflow: hidden;
@@ -605,18 +580,10 @@
     visibility: hidden;
     content-visibility: hidden;
     transition: opacity 0.6s;
-    /* Borderless: a contrast wash that fades out on ALL sides (the mask
-       handles top/bottom, the radial handles left/right) — no floating
-       rectangle sitting inside the circle. closest-side matters: the
-       default farthest-corner ellipse still carried ~0.11 alpha where the
-       box clips it, leaving a hard vertical edge at the sides. */
-    background: radial-gradient(ellipse closest-side at 50% 50%,
-      rgba(0,0,0,0.42) 0%, rgba(0,0,0,0.34) 55%, rgba(0,0,0,0) 98%);
-    /* Mask fades top/bottom — also softens the blur edges naturally */
-    -webkit-mask-image: linear-gradient(to bottom,
-      transparent 0%, transparent 9%, white 25%, white 66%, transparent 92%, transparent 100%);
-    mask-image: linear-gradient(to bottom,
-      transparent 0%, transparent 9%, white 25%, white 66%, transparent 92%, transparent 100%);
+    /* The static shade extends beyond the longest line. It protects white
+       lettering when a bright patch of an otherwise dark cover rotates in. */
+    background: radial-gradient(ellipse 51% 68%, #070806ca 0 58%, transparent 100%);
+    mask-image: linear-gradient(transparent, black 23% 77%, transparent);
   }
   #lyrics-wrap.visible {
     opacity: 1;
@@ -625,6 +592,7 @@
   }
 
   #lyrics-inner {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -632,38 +600,25 @@
     transition: transform 0.55s cubic-bezier(0.3, 1.18, 0.35, 1);
   }
 
-  /* One constant layout size for every line (26px in a 500px column) —
-     emphasis is pure transform scale, so activating a line never reflows
-     the column and the measured scroll offsets stay exact. Weight is
-     constant too (variable-font 450): a weight change would re-wrap a
-     line exactly like a size change would. */
+  /* Measure these once per track. Emphasis never reflows the lyric column. */
   .lyric-line {
-    font-size: 26px;
-    font-weight: 450;
+    font-size: 28px;
+    font-weight: 500;
     line-height: 1.28;
     text-align: center;
-    padding: 7px 20px;
-    color: rgba(255,255,255,0.24);
-    transform: scale(0.885);          /* reads ≈ the old 23px */
-    transform-origin: 50% 50%;
-    transition: color 0.35s, transform 0.35s ease;
-    text-shadow: 0 2px 12px rgba(0,0,0,0.58);
-    white-space: normal;
-    overflow: hidden;
-    text-overflow: clip;
+    padding: 9px 0;
+    color: rgba(255,255,255,.72);
+    transform: scale(.91);
+    transition: color .25s, transform .25s ease;
+    text-shadow: 0 1px 4px #000c;
+    overflow-wrap: anywhere;
     max-width: 500px;
-    max-height: 2.65em;
   }
   .lyric-line.active {
     color: #fff;
-    transform: scale(1.19);           /* reads ≈ the old 31px, fits the 616px panel */
-    text-shadow:
-      0 2px 16px rgba(0,0,0,0.72),
-      0 0 28px rgba(var(--ui-accent-rgb), 0.30);
+    transform: scale(1.1);
   }
-  .lyric-line.past {
-    color: rgba(255,255,255,0.38);
-  }
+  .lyric-line.past { color: rgba(255,255,255,.65); }
 
   @keyframes edge-confirm {
     0% { opacity: 0.98; filter: drop-shadow(0 0 32px rgba(255,255,255,0.25)); }
@@ -718,72 +673,87 @@
     visibility: visible;
     transform: scale(1);
   }
-  /* Section chips — switch between crates. They sit on an arc that echoes
-     the bezel's curvature: the anchor is 2000px below the row, so each chip
-     tilts a few degrees and the outer ones sag the way the round bezel does.
-     renderChips() assigns the rotate+translateY transforms. */
   #crate-chips {
     position: absolute;
-    top: calc(322px + 2000px);   /* row centre + CHIP_ARC_R (must match JS) */
-    left: 540px;
-    width: 0; height: 0;
-    z-index: 30; /* above the crate drag surface — chips must stay tappable */
+    top: 252px;
+    left: 140px;
+    width: 800px;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
   }
   .crate-chip {
-    position: absolute;
-    left: 0; top: 0;
-    white-space: nowrap;
-    pointer-events: none;
-    padding: 10px 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 0 22px;
+    min-width: 130px;
+    min-height: 66px;
     border-radius: var(--r-pill);
-    background: rgba(20, 20, 22, 0.66);
-    border: 1px solid var(--hairline);
-    color: rgba(255,255,255,0.55);
-    font-size: 13.5px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    background: #1314118f;
+    color: var(--panel-ink);
+    font-size: 24px;
+    font-weight: 500;
+    letter-spacing: -.02em;
     -webkit-tap-highlight-color: transparent;
-    transition: color var(--dur-fast) ease, background var(--dur-fast) ease, border-color var(--dur-fast) ease;
   }
-  #shelf.visible .crate-chip { pointer-events: auto; }
-  .crate-chip.active {
-    color: rgba(255,255,255,0.95);
-    background: rgba(255,255,255,0.12);
-    border-color: rgba(255,255,255,0.22);
+  .crate-chip.active, .crate-chip[aria-expanded="true"] {
+    color: #241c10;
+    font-weight: 600;
+    background: var(--panel-gold);
   }
-
-  /* The crate itself — a draggable belt of standing records */
-  #crate {
-    /* Drag surface is a band, not the whole screen — it must not swallow
-       taps on the chips above or the parked cover in browse mode. */
+  #crate-more {
     position: absolute;
-    top: 360px;
+    inset: 340px 180px auto;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 22px;
+    background: var(--panel-base);
+    border: 1px solid var(--panel-line);
+    border-radius: 24px;
+    gap: 8px;
+    z-index: 31;
+  }
+  #crate-more[hidden] { display: none; }
+  #crate-more .crate-chip { min-height: 78px; }
+  #shelf.visible :is(.crate-chip, #crate, .crate-card) { pointer-events: auto; }
+  #shelf.more-open :is(#crate, #crate-caption, #crate-reflection) { display: none; }
+  #shelf.launching .crate-chip { opacity: .65; }
+  #shelf.launching .crate-card.focused { outline: 4px solid var(--panel-gold); outline-offset: 3px; }
+  #shelf.launching .crate-card:not(.focused) { opacity: .35 !important; }
+
+  /* Shelf and Library share a 360px centre sleeve and 286px neighbours. */
+  #crate {
+    position: absolute;
+    top: 330px;
     left: 0; right: 0;
-    height: 560px;
-    z-index: 5; /* above the crate aura */
-    perspective: 1500px;
-    perspective-origin: 50% 42%;
+    height: 396px;
+    z-index: 5;
     touch-action: none;
     -webkit-tap-highlight-color: transparent;
   }
-  #shelf.visible #crate { pointer-events: auto; }
+  #crate:focus-visible { outline: none; }
+  #crate:focus-visible .focused { outline: 3px solid var(--panel-gold); outline-offset: 4px; }
   .crate-card {
     position: absolute;
     top: 0; left: 0;
-    width: 312px;
-    height: 312px;
+    width: 360px;
+    height: 360px;
     border-radius: var(--r-card);
     background-size: cover;
     background-position: center;
     background-color: #1b1b20;
-    border-left: 6px solid var(--accent, #888);
+    border-left: 3px solid #ffffff36;
     box-shadow:
       0 18px 36px rgba(0,0,0,0.6),
       inset 0 1px 0 rgba(255,255,255,0.10);
     /* NO blanket will-change: on the 1GB Pi, promoting all ~50 sleeves cost
        ~19MB of GPU layers for cards that are parked off-screen. layoutCrate
        promotes only the visible window per-card. */
-    pointer-events: none; /* the belt handles all input */
+    pointer-events: none; /* enabled only for the visible shelf */
     backface-visibility: hidden;
   }
   .crate-card.focused {
@@ -797,7 +767,7 @@
      the band between the bezel and the section chips. */
   #weather-caption {
     position: absolute;
-    top: 150px;
+    top: 140px;
     left: 50%;
     transform: translateX(-50%);
     width: 640px;
@@ -819,49 +789,48 @@
     background: radial-gradient(ellipse at 50% 50%, rgba(5,8,16,0.42), rgba(5,8,16,0) 70%);
   }
   #weather-caption .wc-head {
-    font-size: 12.5px;
-    font-weight: 500;
-    letter-spacing: 0.18em;
+    font-size: 21px;
+    font-weight: 600;
+    letter-spacing: .075em;
     text-transform: uppercase;
-    color: rgba(255,255,255,0.66);
   }
   #weather-caption .wc-detail {
     margin-top: 6px;
-    font-size: 14.5px;
-    font-weight: 300;
-    letter-spacing: 0.02em;
-    color: rgba(255,255,255,0.62);
+    font-size: 19px;
+    font-weight: 450;
+    color: #ffffffdb;
   }
 
-  /* Caption for the focused record */
   #crate-caption {
     position: absolute;
-    top: 884px;
+    top: 733px;
     left: 50%;
     transform: translateX(-50%);
-    width: 620px;
+    width: 726px;
     text-align: center;
     pointer-events: none;
-    z-index: 5; /* above the crate aura */
+    z-index: 5;
+  }
+  #crate-caption .cap-title, #crate-caption .cap-sub {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   #crate-caption .cap-title {
-    font-size: 23px;
+    font-size: 38px;
     font-weight: 600;
-    color: rgba(255,255,255,0.88);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    text-shadow: 0 2px 8px rgba(0,0,0,0.7);
+    letter-spacing: -.03em;
+    color: var(--panel-ink);
   }
   #crate-caption .cap-sub {
-    margin-top: 5px;
-    font-size: 14.5px;
-    font-weight: 300;
-    color: rgba(255,255,255,0.48);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    margin-top: 8px;
+    font-size: 22px;
+    font-weight: 450;
+    color: #e1ded7;
+    text-shadow: 0 1px 5px #000;
   }
+  #crate-play-label { color: var(--panel-gold); font-weight: 600; }
+  #crate-play-label:not(:empty) + span:not(:empty)::before { content: "   ·   "; }
 
   /* Receiver-aware crate notice. This stays deliberately generic: the
      display never exposes Spotify account handles or identifiers. */
@@ -869,7 +838,7 @@
     position: absolute;
     /* The band above the section chips: the round edge is wide enough here
        for an address, and the navigation buttons own the bottom. */
-    top: 122px;
+    top: 104px;
     left: 50%;
     transform: translateX(-50%) translateY(8px);
     width: 600px;
@@ -882,8 +851,9 @@
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
-    color: rgba(255,255,255,0.70);
-    font-size: 15px;
+    color: var(--panel-ink);
+    text-shadow: 0 1px 4px #000;
+    font-size: 18px;
     line-height: 1.35;
     text-align: center;
     transition: opacity var(--dur-med) ease, transform var(--dur-med) ease,
@@ -891,10 +861,12 @@
   }
   /* It takes over from the weather caption while there is something to do. */
   #shelf:has(#crate-profile-prompt.visible) #weather-caption { visibility: hidden; }
-  /* While browsing, the parked record fills that band, so only the address (or
-     a one-line note) shows, between the record caption and the buttons. */
-  #viewport.browsing #crate-profile-prompt { top: 948px; }
-  #viewport.browsing #crate-profile-copy:has(+ #crate-profile-link:not([hidden])) { display: none; }
+  /* The parked record owns the header while browsing. Linking belongs
+     on the idle screen, not across the covers or the dock. */
+  #viewport.browsing #crate-profile-prompt,
+  #viewport.has-status #crate-profile-prompt,
+  #viewport.has-status #weather-caption,
+  #viewport:has(#light-prompt:not([hidden])) :is(#weather-caption, #crate-profile-prompt) { display: none; }
   #crate-profile-prompt.visible {
     opacity: 1;
     visibility: visible;
@@ -970,265 +942,102 @@
     margin-left: 2px;
   }
 
-  /* ── Track list — pinch-out album browser over the spinning record ── */
-  /* Recess the platter: shrink it a touch and dim it so the frozen record
-     reads as sunk into the background (iOS-style depth). No filter — the
-     static #tl-scrim below supplies the defocus, as a pure opacity layer. */
-  #viewport.tracklisting #platter {
-    transform: scale(0.86);
-    opacity: 0.5;
-  }
-  #viewport.tracklisting #pill,
-  #viewport.tracklisting #lyrics-wrap,
-  #viewport.tracklisting .skip-btn {
-    opacity: 0 !important;
-    pointer-events: none !important;
-  }
-  #viewport.tracklisting #pause-btn { pointer-events: none; }
-
+  /* Tracks uses the same heading and dock as Library and Controls. A native
+     scroll area glides without a JS frame loop or a layer per song. */
   #tracklist {
     position: absolute;
     inset: 0;
     z-index: 44;
-    opacity: 0;
+    background: var(--panel-bg);
+    color: var(--panel-ink);
     visibility: hidden;
-    touch-action: none; /* we handle scroll + pinch ourselves */
-    transition: opacity 0.4s ease, visibility 0.4s;
+    opacity: 0;
+    transition: opacity .2s ease;
+    font-variant-numeric: tabular-nums;
+    cursor: default;
   }
-  #tracklist.visible { opacity: 1; visibility: visible; }
-  /* Radial scrim darkens the record so the type stays readable; pure opacity,
-     no filter on the moving record. */
-  #tl-scrim {
+  #tracklist.visible { visibility: visible; opacity: 1; }
+  #tl-heading { font-weight: 600; letter-spacing: -.03em; }
+  #tracklist:not(.tl-browsing) :is(#tl-back,#tl-actions),
+  #tracklist.tl-browsing #tl-rail,
+  #tracklist:not(.has-rail) #tl-rail { display: none; }
+  #tl-head, #tl-picker, #tl-actions, #tl-rail {
     position: absolute;
-    inset: 0;
-    pointer-events: none;
-    background: radial-gradient(circle at 50% 50%,
-      rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.62) 46%, rgba(0,0,0,0.78) 100%);
+    left: 178px;
+    width: 724px;
   }
   #tl-head {
-    position: absolute;
-    top: 150px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: 720px;
-    text-align: center;
-    pointer-events: none;
+    top: 218px;
+    height: 148px;
+    display: flex;
+    align-items: center;
+    gap: 30px;
   }
-  #tl-head .tl-album {
-    font-size: 25px;
-    font-weight: 600;
-    color: rgba(255,255,255,0.92);
-    white-space: nowrap;
+  #tl-art {
+    width: 148px;
+    height: 148px;
+    flex-shrink: 0;
+    background: var(--panel-surface) center / cover;
+    border-radius: 8px;
+    box-shadow: 0 7px 16px #0005;
+  }
+  .tl-meta { min-width: 0; }
+  #tl-album-title, .tl-artist, .tl-title, .rail-label {
     overflow: hidden;
     text-overflow: ellipsis;
-    text-shadow: 0 2px 10px rgba(0,0,0,0.85);
+    white-space: nowrap;
   }
-  #tl-head .tl-artist {
-    margin-top: 5px;
-    font-size: 15px;
-    font-weight: 300;
-    letter-spacing: 2px;
-    text-transform: uppercase;
-    color: rgba(255,255,255,0.46);
-  }
-  /* Back chevron — appears while browsing another of the artist's records. */
-  #tl-back {
-    position: absolute;
-    left: 92px;
-    top: -4px;
-    width: 46px;
-    height: 46px;
-    display: none;
-    align-items: center;
-    justify-content: center;
-    pointer-events: auto;
-    background: rgba(8, 9, 11, 0.72);
-    border: 1px solid rgba(255,255,255,0.18);
-    border-radius: 50%;
-    color: rgba(255,255,255,0.85);
-    font-size: 26px;
-    line-height: 1;
-    padding: 0 0 3px;
-    -webkit-tap-highlight-color: transparent;
-  }
-  #tracklist.tl-browsing #tl-back { display: flex; }
-  #tl-back:active { transform: scale(0.9); }
-
-  /* Actions for a browsed record: put it on, or stack it next in the queue. */
+  #tl-album-title { font-size: 37px; letter-spacing: -.03em; font-weight: 600; }
+  .tl-artist { margin-top: 5px; font-size: 24px; font-weight: 450; color: var(--panel-muted); }
+  #tl-status:not(:empty) { margin-top: 9px; font-size: 19px; line-height: 1.25; color: var(--panel-gold); }
   #tl-actions {
-    position: absolute;
-    top: 232px;
-    left: 50%;
-    transform: translateX(-50%);
-    display: none;
-    gap: 16px;
-    z-index: 4;
-  }
-  #tracklist.tl-browsing #tl-actions { display: flex; }
-  .tl-action {
-    pointer-events: auto;
-    font-family: inherit;
-    font-size: 15px;
-    letter-spacing: 1.2px;
-    padding: 11px 24px;
-    color: rgba(255,255,255,0.88);
-    background: rgba(8, 9, 11, 0.74);
-    border: 1px solid rgba(var(--ui-accent-rgb), 0.38);
-    border-radius: 24px;
-    -webkit-tap-highlight-color: transparent;
-    transition: transform 140ms var(--ease-pop);
-  }
-  .tl-action:active { transform: scale(0.93); }
-
-  /* The artist shelf — mini-sleeves of the playing artist's other records,
-     hugging the lower rim under the picker. */
-  #tl-rail {
-    position: absolute;
-    top: 848px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: 700px;
-    text-align: center;
-    z-index: 4;
-    display: none;
-  }
-  #tracklist.has-rail #tl-rail { display: block; }
-  #tl-rail .rail-label {
-    font-size: 11.5px;
-    font-weight: 400;
-    letter-spacing: 2.6px;
-    text-transform: uppercase;
-    color: rgba(255,255,255,0.44);
-    margin-bottom: 9px;
-    text-shadow: 0 1px 6px rgba(0,0,0,0.8);
-  }
-  #tl-rail-sleeves {
+    top: 748px;
     display: flex;
     justify-content: center;
-    gap: 11px;
-    pointer-events: auto;
+    gap: 18px;
   }
+  #tl-rail { top: 714px; text-align: center; }
+  .rail-label { font-size: 18px; font-weight: 500; color: var(--panel-muted); margin-bottom: 10px; }
+  #tl-rail-sleeves { display: flex; justify-content: center; gap: 10px; }
   .tl-sleeve {
-    width: 58px;
-    height: 58px;
-    flex: 0 0 auto;
-    padding: 0;
+    width: 70px;
+    height: 70px;
     border-radius: 5px;
-    background-color: #17181c;
-    background-size: cover;
-    background-position: center;
-    border: 1px solid rgba(255,255,255,0.12);
-    box-shadow: 0 5px 12px rgba(0,0,0,0.55);
-    -webkit-tap-highlight-color: transparent;
-    transition: transform 140ms var(--ease-pop);
+    background: var(--panel-surface) center / cover;
+    border: 1px solid var(--panel-line);
   }
-  .tl-sleeve:active { transform: scale(0.9); }
-  .tl-sleeve.sel {
-    outline: 2px solid var(--ui-accent);
-    outline-offset: 2px;
-  }
-
-  /* Side gutters — the "tap aside to close" zones. */
-  .tl-gutter {
-    position: absolute;
-    top: 0; bottom: 0;
-    width: 270px;
-    z-index: 2;
-  }
-  #tl-gutter-l { left: 0; }
-  #tl-gutter-r { right: 0; }
-  /* Selection slot — a soft dark band across the mid-line that darkens the
-     record right where the focused track sits, so its (accent-coloured) text
-     stays crisp over the centre label. Fades at the ends; no hard pill edges. */
-  #tl-focus {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: 700px;
-    height: 94px;
-    margin: -47px 0 0 -350px;
-    z-index: 2;
-    pointer-events: none;
-    border-radius: 24px;
-    background: linear-gradient(to right,
-      rgba(0,0,0,0) 0%, rgba(0,0,0,0.52) 16%, rgba(0,0,0,0.58) 50%,
-      rgba(0,0,0,0.52) 84%, rgba(0,0,0,0) 100%);
-  }
-  /* Center-focused picker: rows are absolutely positioned by JS, the centered
-     one largest/brightest, neighbours shrinking toward the round edges. */
   #tl-picker {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: 660px;
-    height: 660px;
-    margin: -330px 0 0 -330px;
-    z-index: 3;
-    touch-action: none;
+    top: 386px;
+    height: 438px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+    scrollbar-width: thin;
+    scrollbar-color: #8c7a63 transparent;
   }
-  #tl-status {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: 620px;
-    transform: translate(-50%, -50%);
-    z-index: 4;
-    color: rgba(255,255,255,0.62);
-    font-size: 18px;
-    letter-spacing: 0.03em;
-    text-align: center;
-    pointer-events: none;
-  }
-  #tl-status:empty { display: none; }
+  #tracklist.has-rail #tl-picker { height: 304px; }
+  #tracklist.tl-browsing #tl-picker { height: 342px; }
   .tl-row {
-    position: absolute;
-    left: 0; right: 0;
-    height: 72px;
-    margin-top: -36px;
+    width: 100%;
+    height: 76px;
     display: flex;
     align-items: center;
-    gap: 22px;
-    padding: 0 30px;
-    cursor: pointer;
-    will-change: transform, opacity;
+    gap: 20px;
+    padding: 0 10px;
+    border-bottom: 1px solid var(--panel-line);
+    text-align: left;
+    font-size: 26px;
+    font-weight: 500;
   }
-  .tl-row .tl-num {
-    width: 40px;
-    text-align: right;
-    font-size: 24px;
-    font-weight: 300;
-    font-variant-numeric: tabular-nums;
-    color: rgba(255,255,255,0.40);
-  }
-  .tl-row .tl-title {
-    flex: 1;
-    font-size: 30px;
-    font-weight: 400;
-    color: rgba(255,255,255,0.90);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    text-shadow: 0 2px 8px rgba(0,0,0,0.9);
-  }
-  .tl-row .tl-dur {
-    font-size: 22px;
-    font-weight: 300;
-    font-variant-numeric: tabular-nums;
-    color: rgba(255,255,255,0.34);
-  }
-  .tl-row.tl-current .tl-title { font-weight: 500; }
-  .tl-row.tl-current .tl-num i { font-size: 22px; }
-  /* Gesture hint set on an arc hugging the lower rim (SVG textPath — same
-     move as the label's dead-wax etching). Retires after 3 viewings. */
-  #tl-hint {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    z-index: 2;
-  }
-  #tl-hint text {
-    font-family: 'Montserrat', sans-serif;
-  }
+  .tl-row:last-child { border-bottom: 0; }
+  .tl-row .tl-num, .tl-row .tl-dur { font-size: 22px; color: var(--panel-muted); }
+  .tl-row .tl-num { width: 44px; text-align: center; }
+  .tl-row .tl-title { flex: 1; }
+  .tl-row .panel-icon { margin: auto; }
+  .tl-row.tl-current :is(.tl-title,.tl-num) { color: var(--panel-gold); font-weight: 600; }
+  .tl-row:focus-visible { outline-offset: -4px; border-radius: 9px; }
+  #tracklist button:active { opacity: .7; }
+  #tracklist button:disabled { opacity: .55; }
 
   /* ── Gesture chip — transient twist-seek readout ── */
   #gesture-chip {
@@ -1270,15 +1079,15 @@
      changes. ── */
   #crate-reflection {
     position: absolute;
-    top: 782px;
+    top: 716px;
     left: 50%;
-    width: 374px;
+    width: 360px;
     height: 92px;
-    margin-left: -187px;
+    margin-left: -180px;
     display: none;
     pointer-events: none;
     z-index: 4;
-    background-size: 374px 374px;
+    background-size: 360px 360px;
     background-position: 0 -282px;   /* the sleeve's bottom slice */
     transform: scaleY(-1);           /* mirrored */
     opacity: 0.16;
@@ -1312,200 +1121,31 @@
     transition: opacity 0.45s ease;
   }
 
-  /* ── WLED setup affordance (idle only) ── */
-  #wled-chip {
+  #light-prompt, .player-status, #lyrics-status {
     position: absolute;
-    top: 28px;
     left: 50%;
+    top: 128px;
     transform: translateX(-50%);
-    z-index: 60;
-    font-size: 14px;
-    cursor: pointer;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity var(--dur-slow) ease;
-    -webkit-user-select: none;
-    user-select: none;
-  }
-  #wled-chip.visible {
-    opacity: 1;
-    pointer-events: auto;
-  }
-  #wled-chip .dot {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #b8ff70;
-    margin-right: 10px;
-    vertical-align: 1px;
-    box-shadow: 0 0 8px rgba(184, 255, 112, 0.7);
-  }
-
-  #wled-modal {
-    position: absolute;
-    inset: 0;
-    z-index: 70;
-    background: rgba(8, 8, 9, 0.72);
-    display: none;
-    align-items: center;
-    justify-content: center;
-    font-family: "Montserrat", -apple-system, BlinkMacSystemFont, sans-serif;
-    color: rgba(255, 255, 255, 0.92);
-  }
-  #wled-modal.open { display: flex; }
-  #wled-modal .panel {
-    width: 560px;
-    max-width: 80%;
-    background: #111114;
-    border: 1px solid var(--hairline);
-    border-radius: var(--r-panel);
-    padding: 28px 28px 22px;
-  }
-  #wled-modal h2 {
-    margin: 0 0 6px;
-    font-size: 20px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-  }
-  #wled-modal .sub {
-    margin: 0 0 18px;
-    color: rgba(255, 255, 255, 0.5);
-    font-size: 13px;
-  }
-  #wled-modal ul {
-    list-style: none;
-    padding: 0;
-    margin: 0 0 16px;
-    max-height: 320px;
-    overflow-y: auto;
-  }
-  #wled-modal li {
-    padding: 14px 16px;
-    border-radius: 12px;
-    background: rgba(255, 255, 255, 0.04);
-    margin-bottom: 8px;
-    cursor: default;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    transition: background 0.15s ease;
-  }
-  #wled-modal li > button {
-    width: 100%;
-    padding: 0;
-    background: transparent;
-    color: inherit;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    text-align: left;
-    cursor: pointer;
-  }
-  #wled-modal li:hover, #wled-modal li:active {
-    background: rgba(255, 255, 255, 0.08);
-  }
-  #wled-modal li .meta { display: flex; flex-direction: column; gap: 2px; }
-  #wled-modal li .name { font-size: 15px; }
-  #wled-modal li .ip { font-size: 12px; color: rgba(255, 255, 255, 0.45); }
-  #wled-modal li .action {
-    font-size: 12px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    padding: 6px 12px;
-    border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    color: rgba(255, 255, 255, 0.85);
-  }
-  #wled-modal li.added .action {
-    color: #b8ff70;
-    border-color: rgba(184, 255, 112, 0.4);
-    background: rgba(184, 255, 112, 0.06);
-  }
-  #wled-modal .controls {
-    display: flex;
-    gap: 8px;
-    margin-top: 6px;
-  }
-  #wled-modal .controls button {
-    flex: 1;
-    padding: 12px;
-    border-radius: 12px;
-    background: rgba(255, 255, 255, 0.06);
-    color: rgba(255, 255, 255, 0.78);
-    border: none;
-    font-size: 14px;
-    cursor: pointer;
-    font-family: inherit;
-  }
-  #wled-modal .controls button.danger {
-    color: #ffb1b1;
-  }
-  #wled-modal .empty {
-    padding: 24px;
-    text-align: center;
-    justify-content: center;
-    background: transparent;
-    color: rgba(255, 255, 255, 0.4);
-    font-size: 13px;
-  }
-
-  #wled-toast {
-    position: absolute;
-    bottom: 96px; /* clear of the navigation buttons */
-    width: max-content;
-    max-width: 560px;
-    text-align: center;
-    left: 50%;
-    transform: translateX(-50%) translateY(20px);
-    z-index: 80;
-    padding: 12px 22px;
-    font-size: 13px;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity var(--dur-med) ease, transform var(--dur-med) ease;
-  }
-  #wled-toast.visible {
-    opacity: 1;
-    transform: translateX(-50%) translateY(0);
-  }
-
-  #connection-status {
-    position: absolute;
-    left: 50%;
-    bottom: 96px; /* clear of the navigation buttons */
     z-index: 49;
-    transform: translateX(-50%) translateY(12px);
     width: max-content;
-    max-width: 560px;
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-    color: rgba(255,255,255,0.82);
-    font-size: 13px;
+    max-width: 604px;
+    color: var(--panel-ink);
+    font-size: 19px;
+    line-height: 1.32;
+    font-weight: 500;
     text-align: center;
-    transition: opacity var(--dur-med) ease, transform var(--dur-med) ease, visibility var(--dur-med);
   }
-  #connection-status.visible {
-    opacity: 1;
-    visibility: visible;
-    transform: translateX(-50%) translateY(0);
-  }
-
-  #lyrics-status {
-    position: absolute;
-    top: 70px;
-    left: 50%;
-    z-index: 31;
-    transform: translateX(-50%) translateY(-8px);
-    color: rgba(255,255,255,0.52);
-    font-size: 13px;
-    letter-spacing: 0.04em;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity var(--dur-med) ease, transform var(--dur-med) ease;
-  }
-  #lyrics-status.visible { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #light-prompt:not([hidden]) { display: flex; gap: 10px; }
+  #light-prompt :is(a, button) { background: #151514ef; pointer-events: auto; }
+  #light-prompt button { width: 64px; height: 64px; }
+  #viewport.has-status #light-prompt, #viewport.utility-open #light-prompt { display: none; }
+  .player-status, #lyrics-status { pointer-events: none; }
+  .player-status:not(.visible), #lyrics-status:not(.visible) { display: none; }
+  #viewport.browsing .player-status { top: 745px; }
+  #viewport.browsing.has-status #crate-caption,
+  #viewport.has-status #shelf:has(#crate-belt:empty) #crate-caption { visibility: hidden; }
+  #viewport.has-status:not(.playing):has(#crate-belt:empty) .player-status,
+  #viewport.browsing.has-status:has(#crate-belt:empty) .player-status { top: 502px; }
 
   #diagnostics {
     position: absolute;
@@ -1525,7 +1165,6 @@
 
   #viewport.quality-low #sheen,
   #viewport.quality-low #crate-reflection { display: none !important; }
-  #viewport.quality-low.tracklisting #platter { opacity: 0.34; }
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
@@ -1572,20 +1211,22 @@
     <div id="lyrics-wrap">
       <div id="lyrics-inner"></div>
     </div>
-    <div id="lyrics-status" role="status" aria-live="polite"></div>
+    <div id="lyrics-status" class="chip" role="status" aria-live="polite"></div>
 
     <!-- Player pill -->
-    <div id="pill" role="status" aria-live="polite" aria-atomic="true">
-      <div id="pill-track"></div>
-      <div id="pill-artist"></div>
-      <div id="time-row">
+    <div id="pill">
+      <div role="status" aria-live="polite" aria-atomic="true">
+        <div id="pill-track"></div>
+        <div id="pill-artist"></div>
+      </div>
+      <div id="time-row" aria-hidden="true">
         <span id="time-elapsed">0:00</span>
         <div id="time-bar"><div id="time-fill"></div></div>
         <span id="time-remaining">-0:00</span>
       </div>
     </div>
 
-    <!-- Skip buttons — semi-transparent triangles at outer edges -->
+    <!-- Skip buttons retire after inactivity. -->
     <button type="button" id="skip-prev" class="skip-btn" aria-label="Previous track" disabled>
       <svg viewBox="0 0 24 24"><polygon points="19,20 9,12 19,4"/><rect x="5" y="4" width="3" height="16"/></svg>
     </button>
@@ -1604,16 +1245,17 @@
   <div id="shelf">
     <!-- Crate aura — one static accent-tinted radial field (no animation) -->
     <div id="crate-aura" aria-hidden="true"><div id="idle-backdrop"></div></div>
-    <div id="crate-chips" role="tablist" aria-label="Record shelf sections"></div>
+    <div id="crate-chips" role="group" aria-label="Record shelf sections"></div>
+    <div id="crate-more" role="group" aria-label="More sections" hidden></div>
     <div id="crate" role="listbox" aria-label="Record shelf" tabindex="0"><div id="crate-belt"></div></div>
     <div id="crate-reflection"></div>
     <div id="weather-caption" aria-live="off">
       <div class="wc-head"></div>
       <div class="wc-detail"></div>
     </div>
-    <div id="crate-caption">
+    <div id="crate-caption" aria-live="polite" aria-atomic="true">
       <div class="cap-title"></div>
-      <div class="cap-sub"></div>
+      <div class="cap-sub"><span id="crate-play-label"></span><span id="crate-subtitle"></span></div>
     </div>
     <div id="crate-profile-prompt" role="status" aria-live="polite">
       <span id="crate-profile-copy"></span>
@@ -1654,34 +1296,38 @@
     <div id="bright-label" class="chip">100</div>
   </div>
 
-  <!-- Track list — pinch out during playback to riffle the album's tracks
-       over the (defocused, still-spinning) record. -->
-  <div id="tracklist" role="dialog" aria-modal="true" aria-labelledby="tl-album-title" aria-describedby="tl-status" aria-hidden="true" tabindex="-1">
-    <div id="tl-scrim"></div>
+  <div id="tracklist" role="dialog" aria-modal="true" aria-labelledby="tl-heading" aria-describedby="tl-status" aria-hidden="true" tabindex="-1">
+    <header class="music-heading">
+      <button id="tl-back" class="music-round first" type="button" aria-label="Back to the playing record">
+        <svg class="panel-icon" aria-hidden="true"><use href="/static/panel-icons.svg#back"/></svg>
+      </button>
+      <h1 id="tl-heading">Tracks</h1>
+      <button id="tl-close" class="music-round" type="button" aria-label="Close to player">
+        <svg class="panel-icon" aria-hidden="true"><use href="/static/panel-icons.svg#close"/></svg>
+      </button>
+    </header>
     <div id="tl-head">
-      <button id="tl-back" type="button" aria-label="Back to the playing record">‹</button>
-      <div class="tl-album" id="tl-album-title"></div>
-      <div class="tl-artist"></div>
+      <div id="tl-art" aria-hidden="true"></div>
+      <div class="tl-meta">
+        <div class="tl-album" id="tl-album-title"></div>
+        <div class="tl-artist"></div>
+        <div id="tl-status" role="status" aria-live="polite"></div>
+      </div>
     </div>
+    <div id="tl-picker" role="group" aria-label="Album tracks"></div>
     <div id="tl-actions">
-      <button class="tl-action" id="tl-put-on" type="button">Put it on</button>
-      <button class="tl-action" id="tl-stack" type="button">Stack next</button>
+      <button class="utility-button primary" id="tl-put-on" type="button">
+        <svg class="panel-icon" aria-hidden="true"><use href="/static/panel-icons.svg#play"/></svg>Play album
+      </button>
+      <button class="utility-button" id="tl-stack" type="button">
+        <svg class="panel-icon" aria-hidden="true"><use href="/static/panel-icons.svg#queue"/></svg>Add to queue
+      </button>
     </div>
-    <div id="tl-rail" aria-label="More records by this artist">
+    <div id="tl-rail" role="group" aria-label="More records by this artist">
       <div class="rail-label" id="tl-rail-label"></div>
       <div id="tl-rail-sleeves"></div>
     </div>
-    <div id="tl-gutter-l" class="tl-gutter"></div>
-    <div id="tl-gutter-r" class="tl-gutter"></div>
-    <div id="tl-focus"></div>
-    <div id="tl-picker" role="listbox" aria-label="Album tracks"></div>
-    <div id="tl-status" role="status" aria-live="polite"></div>
-    <svg id="tl-hint" viewBox="0 0 1080 1080" xmlns="http://www.w3.org/2000/svg">
-      <defs><path id="tl-hint-arc" d="M 238 900 A 470 470 0 0 0 842 900"/></defs>
-      <text font-size="15" letter-spacing="1.5" fill="rgba(255,255,255,0.30)">
-        <textPath href="#tl-hint-arc" startOffset="50%" text-anchor="middle">scroll · tap a track · tap aside to close</textPath>
-      </text>
-    </svg>
+    {% set dock = 'tracks' %}{% include 'music-dock.html' %}
   </div>
 
   <!-- Gesture chip — transient readout for twist-seek -->
@@ -1693,24 +1339,18 @@
   <!-- Standby clock (flagged: ?standby=clock) — drawn only while dimmed -->
   <canvas id="standby-clock" width="900" height="900"></canvas>
 
-  <!-- WLED setup affordance (only appears when idle and a new device is seen) -->
-  <button type="button" id="wled-chip" class="chip" aria-hidden="true" tabindex="-1"><span class="dot" aria-hidden="true"></span><span class="label">WLED device found — tap to set up</span></button>
-
-  <!-- WLED device picker modal -->
-  <div id="wled-modal" role="dialog" aria-modal="true" aria-labelledby="wled-title" aria-describedby="wled-description" aria-hidden="true">
-    <div class="panel" tabindex="-1">
-      <h2 id="wled-title">WLED devices</h2>
-      <p class="sub" id="wled-description">Tap to add or remove a device. All selected strips run the same album-art palette in sync.</p>
-      <ul id="wled-list"></ul>
-      <div class="controls">
-        <button type="button" id="wled-power" class="danger">Disable WLED</button>
-        <button type="button" id="wled-close">Done</button>
-      </div>
-    </div>
+  <!-- All light editing is in Settings. Discovery never writes configuration. -->
+  <div id="light-prompt" hidden>
+    <a class="utility-button" id="wled-chip" href="/owner?section=lighting">
+      <svg class="panel-icon" aria-hidden="true"><use href="/static/panel-icons.svg#light"/></svg>
+      <span>Set up lights</span>
+    </a>
+    <button type="button" class="music-round" id="light-dismiss" aria-label="Dismiss light setup">
+      <svg class="panel-icon" aria-hidden="true"><use href="/static/panel-icons.svg#close"/></svg>
+    </button>
   </div>
 
-  <div id="connection-status" class="chip" role="status" aria-live="polite"></div>
-  <div id="wled-toast" class="chip" role="status" aria-live="polite"></div>
+  <div id="connection-status" class="player-status chip" role="status" aria-live="polite"></div>
   <aside id="diagnostics" hidden aria-label="Display diagnostics"></aside>
   {% include 'explore.html' %}
 </div>
@@ -1838,7 +1478,8 @@
 
   // Quiet chrome: skip arrows retire after this long without a touch.
   const CONTROLS_IDLE_MS = 8000;
-  const UTILITY_IDLE_MS = 3 * 60 * 1000; // Explore and Controls return to the player
+  const LOCAL_DISPLAY = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+  const UTILITY_IDLE_MS = 3 * 60 * 1000;
   let lastInteractionAt = performance.now();
   let lastPlayingAt = -Infinity;
 
@@ -1888,8 +1529,7 @@
   setInterval(refreshForecast, 10 * 60 * 1000);
   function syncIdleBackdrop() {
     const ambientStandby = screenDimmed && FLAG_STANDBY_CLOCK && !state.isPlaying;
-    idleBackdrop.setActive((!state.trackId || ambientStandby) && !utilityPanelOpen &&
-      !$("wled-modal").classList.contains("open") && !document.hidden, ambientStandby);
+    idleBackdrop.setActive((!state.trackId || ambientStandby) && !utilityPanelOpen && !document.hidden, ambientStandby);
   }
 
   // Local diagnostics deliberately contain no account or track metadata.
@@ -2086,10 +1726,60 @@
     return m ? m[1] : null;
   }
 
-  function setConnectionMessage(message, kind) {
-    connectionStatus.textContent = message || "";
+  let connectionMessage = "";
+  let playerNotice = "";
+  let noticeTimer = null;
+  let bufferingTimer = null;
+  let bufferingMessage = "";
+
+  function renderPlayerStatus() {
+    const message = connectionMessage || playerNotice || bufferingMessage;
+    if (connectionStatus.textContent === message) return;
+    connectionStatus.textContent = message;
     connectionStatus.classList.toggle("visible", !!message);
-    connectionStatus.dataset.kind = kind || "";
+    viewport.classList.toggle("has-status", !!message);
+    updateWledChipVisibility();
+  }
+
+  function setConnectionMessage(message, kind) {
+    connectionMessage = message;
+    connectionStatus.dataset.kind = kind;
+    renderPlayerStatus();
+  }
+
+  function clearPlayerNotice() {
+    clearTimeout(noticeTimer);
+    playerNotice = "";
+    renderPlayerStatus();
+  }
+
+  function showPlayerNotice(message) {
+    if (utilityPanelOpen) {
+      if (!$("controls-modal").hidden) {
+        const status = $("controls-status");
+        status.textContent = message;
+        setTimeout(() => { if (status.textContent === message) status.textContent = ""; }, 6000);
+      }
+      return;
+    }
+    clearTimeout(noticeTimer);
+    playerNotice = message;
+    renderPlayerStatus();
+    noticeTimer = setTimeout(clearPlayerNotice, Math.max(4000, message.length * 75));
+  }
+
+  function showBuffering(buffering) {
+    if (!buffering) {
+      clearTimeout(bufferingTimer);
+      bufferingTimer = null;
+      bufferingMessage = "";
+      renderPlayerStatus();
+    } else if (!bufferingTimer) {
+      bufferingTimer = setTimeout(() => {
+        bufferingMessage = "Loading…";
+        renderPlayerStatus();
+      }, 1000);
+    }
   }
 
   function renderDiagnostics() {
@@ -2543,6 +2233,7 @@
       const div = lyricLinePool[i];
       if (i < lyricsLines.length) {
         div.textContent = lyricsLines[i].text;
+        div.style.fontSize = "";
         div.classList.remove("active", "past");
         div.hidden = false;
       } else {
@@ -2550,6 +2241,14 @@
       }
     }
     lyricsWrap.classList.toggle("visible", lyricsLines.length > 0);
+    // Measure and update in separate passes so a long song cannot force a
+    // style recalculation per lyric. Four normal rows fit the opaque band.
+    const lines = lyricLinePool.slice(0, lyricsLines.length);
+    for (const size of [24, 20, 17]) {
+      const long = lines.filter(div => div.offsetHeight > 182);
+      if (!long.length) break;
+      for (const div of long) div.style.fontSize = size + "px";
+    }
     currentLyricIdx = -1;
     // Open at the first line, not wherever the last song had scrolled to.
     lyricsInner.style.transition = "none";
@@ -2559,13 +2258,13 @@
     scheduleAnimation(true);
   }
 
-  // Scroll so the active line sits in the focus lane. Line heights vary
-  // (some lyrics wrap to two rows) but they're STABLE — emphasis is a
-  // transform scale, never a font-size change — so this single offsetTop
-  // read is exact and the column can't drift mid-transition.
+  // Centre the whole rendered block, including padding. Transform emphasis
+  // preserves the measured midpoint even on a four-row line.
   function scrollLyricsTo(idx) {
-    if (!lyricsLines.length || !lyricLinePool[idx]) return;
-    lyricsInner.style.transform = `translateY(${118 - lyricLinePool[idx].offsetTop}px)`;
+    const line = lyricLinePool[idx];
+    if (!lyricsLines.length || !line) return;
+    const centre = line.offsetTop + line.offsetHeight / 2;
+    lyricsInner.style.transform = "translateY(" + (lyricsWrap.clientHeight / 2 - centre) + "px)";
   }
 
   function updateLyrics(nowMs) {
@@ -2976,7 +2675,7 @@
     viewport.classList.toggle("dimmed", dimmed);
     syncScreenBrightness();
     standbyClock.classList.toggle("on", dimmed && FLAG_STANDBY_CLOCK);
-    wledChip.setAttribute("aria-hidden", dimmed || !wledChip.classList.contains("visible") ? "true" : "false");
+    updateWledChipVisibility();
     if (dimmed) {
       if (animationRaf !== null) cancelAnimationFrame(animationRaf);
       animationRaf = null;
@@ -3046,10 +2745,9 @@
     // --- Screen dim / wake — decided first so a dimmed screen can skip all
     // rendering. Dimming only happens when not playing and after genuine user
     // inactivity. Once dimmed, rAF is stopped entirely until a wake event. ---
-    setPlayerMode(!!state.trackId);
     viewport.classList.toggle("controls-idle",
       !!state.trackId && now - lastInteractionAt > CONTROLS_IDLE_MS);
-    const modalOpen = utilityPanelOpen || $("wled-modal").classList.contains("open");
+    const modalOpen = utilityPanelOpen || state.tracklisting || !!shelfLaunch;
     if (platterRunning()) lastPlayingAt = now;
     const shouldDim = !platterRunning() && !modalOpen && now - lastAwakeAt() >= DIM_DELAY;
     if (shouldDim !== screenDimmed) setScreenDimmed(shouldDim);
@@ -3059,7 +2757,7 @@
       return;
     }
     if (utilityPanelOpen) {
-      if (now - lastInteractionAt >= UTILITY_IDLE_MS) explorerUi.closeIfIdle();
+      if (LOCAL_DISPLAY && now - lastInteractionAt >= UTILITY_IDLE_MS) explorerUi.closeIfIdle();
       scheduleAnimation();
       return;
     }
@@ -3299,7 +2997,7 @@
     ctx.fill();
 
     // Pause icon — two vertical bars in center when paused
-    if (!state.isPlaying && state.trackId) {
+    if (!state.isPlaying && !state.isBuffering && state.trackId) {
       const barW = 5, barH = 24, gap = 8;
       // Soft dark backing so the bars read on light label paper too
       ctx.beginPath();
@@ -3367,16 +3065,16 @@
   const crateChips = $("crate-chips");
   const crateReflection = $("crate-reflection");
   const capTitle = document.querySelector("#crate-caption .cap-title");
-  const capSub = document.querySelector("#crate-caption .cap-sub");
+  const capSub = $("crate-subtitle");
+  const playLabel = $("crate-play-label");
+  const crateMore = $("crate-more");
   const crateProfilePrompt = $("crate-profile-prompt");
   const crateProfileCopy = $("crate-profile-copy");
   const crateProfileLink = $("crate-profile-link");
 
-  const CRATE_SPACING = 224;   // px between records in the row
-  const CRATE_CARD = 312;      // face size
-  const CRATE_TOP = 360;       // #crate band's screen offset (must match CSS top)
-  const CRATE_ROW_Y = 636 - CRATE_TOP; // row center, container-local (lower half)
-  const CRATE_LIFT = 46;       // how far the focused record rises out of the crate
+  const CRATE_SPACING = 333;
+  const CRATE_CARD = 360;
+  const CRATE_ROW_Y = 200;    // centre y530 relative to #crate
   let crateData = null;        // {sections: [...]}
   let crateSection = null;     // active section id
   let crateItems = [];
@@ -3390,7 +3088,7 @@
   let shelfRefreshPromise = null;
   let shelfRetryTimer = null;
   let crateBuilding = false;
-  let shelfLaunchedAt = -Infinity;
+  let shelfLaunch = null;
   let shelfRenderKey = "";
   let crateProfileSeen = false;
   let crateProfileState = null;
@@ -3408,8 +3106,22 @@
     return Math.max(0, (crateItems.length - 1) * CRATE_SPACING);
   }
 
+  // With three or more covers the shelf wraps in either direction, like the
+  // Library. Keep the scroll coordinate continuous to avoid a jump at zero.
+  function snapCrate(value) {
+    const snapped = Math.round(value / CRATE_SPACING) * CRATE_SPACING;
+    return crateItems.length >= 3 ? snapped : Math.max(0, Math.min(crateMaxScroll(), snapped));
+  }
+
   function crateFocusedIndex() {
-    return Math.max(0, Math.min(crateItems.length - 1, Math.round(crateScroll / CRATE_SPACING)));
+    const n = crateItems.length || 1;
+    return (snapCrate(crateScroll) / CRATE_SPACING % n + n) % n;
+  }
+
+  function crateDistance(i) {
+    const delta = i * CRATE_SPACING - crateScroll;
+    const span = crateItems.length * CRATE_SPACING;
+    return crateItems.length >= 3 ? delta - Math.round(delta / span) * span : delta;
   }
 
   function stableSectionKey(section, index) {
@@ -3427,9 +3139,12 @@
   }
 
   function crateSectionDisplayTitle(section, index) {
-    return crateSectionIsTopListening(section, index)
-      ? "Your rotation · top listening"
-      : String(section && section.title || "Records");
+    if (crateSectionIsTopListening(section, index)) return "Top listening";
+    const labels = {
+      made_for_you: "For you", vinyls: "Vinyl", yours: "Playlists",
+      saved: "Albums", recent: "Recently played", deeper: "Deeper cuts", house: "House picks",
+    };
+    return labels[stableSectionKey(section, index)] || String(section.title || "Records");
   }
 
   const CRATE_PROFILE_STATES = new Set(["linked", "unlinked", "reauth_required", "no_receiver"]);
@@ -3478,7 +3193,7 @@
         ? "House picks are showing. Household Spotify linking is temporarily unavailable."
         : "House picks are showing. Link this household Spotify account to show its playlists and albums.";
     } else if (crateProfileState === "no_receiver") {
-      message = "Choose Pi Display in Spotify. Linked household crates return automatically; everyone else sees House picks.";
+      message = "Choose Pi Display in Spotify. Linked libraries return automatically. Everyone else sees House picks.";
     }
     crateProfileCopy.textContent = message;
     const href = crateProfileNeedsLink() ? crateJoinUrl : null;
@@ -3488,6 +3203,7 @@
         (crateProfileState === "reauth_required" ? "link again at " : "open ") + href
       : "";
     crateProfilePrompt.classList.toggle("visible", !!message);
+    updateWledChipVisibility();
   }
 
   function invalidateCrateContents() {
@@ -3501,6 +3217,7 @@
     clearCrateUi(false);
     renderCrateProfilePrompt();
     if (explorerUi) explorerUi.invalidateProfile();
+    if (state.tracklisting) closeTracklist();
   }
 
   function acceptExplorerProfile(data, expectedRevision) {
@@ -3588,53 +3305,63 @@
     return changed;
   }
 
-  const CHIP_ROW_MAX = 860; // the chord at this height, less the bezel
-  let builtCrateSection = null;    // the section the belt currently shows
-  let crateRebuildPending = false; // new data arrived mid-drag
-  const CHIP_ARC_R = 2000; // px — must match the #crate-chips top offset
+  let builtCrateSection = null;
+  let crateRebuildPending = false;
+
+  let crateMenuTimer = null;
+  function setCrateMenu(open) {
+    clearTimeout(crateMenuTimer);
+    if (open) crateMenuTimer = setTimeout(() => setCrateMenu(false), 45000);
+    crateMore.hidden = !open;
+    shelf.classList.toggle("more-open", open);
+    const trigger = $("crate-more-toggle");
+    if (trigger) trigger.setAttribute("aria-expanded", String(open));
+  }
+
   function renderChips() {
-    crateChips.innerHTML = "";
-    const els = [];
-    crateData.sections.forEach((s, sectionIndex) => {
-      const sectionKey = stableSectionKey(s, sectionIndex);
+    const sections = crateData.sections;
+    setCrateMenu(false);
+    crateChips.replaceChildren();
+    crateMore.replaceChildren();
+    const selected = sections.findIndex((s, i) => stableSectionKey(s, i) === crateSection);
+    // Keep two popular choices, the current collection and a single More.
+    const pinned = sections.length <= 3 ? [0,1,2] : [0,1,Math.max(2, selected)];
+    sections.forEach((s, i) => {
       const chip = document.createElement("button");
       chip.type = "button";
-      chip.className = "crate-chip" + (sectionKey === crateSection ? " active" : "");
-      chip.textContent = crateSectionDisplayTitle(s, sectionIndex);
-      chip.setAttribute("role", "tab");
-      chip.setAttribute("aria-selected", sectionKey === crateSection ? "true" : "false");
+      chip.className = "crate-chip" + (i === selected ? " active" : "");
+      chip.textContent = crateSectionDisplayTitle(s, i);
+      chip.setAttribute("aria-pressed", String(i === selected));
       chip.addEventListener("click", () => {
-        if (crateSection === sectionKey) return;
-        crateSection = sectionKey;
+        if (shelfLaunch) return;
+        setCrateMenu(false);
+        if (i === selected) return;
+        crateSection = stableSectionKey(s, i);
         buildCrate();
         renderChips();
+        crateChips.querySelector(".active").focus({ preventScroll: true });
       });
-      crateChips.appendChild(chip);
-      els.push(chip);
+      (pinned.includes(i) ? crateChips : crateMore).appendChild(chip);
     });
-    // Arc layout: cumulative widths → angle about an anchor far below the
-    // row, so the chips follow the bezel's curvature and tilt with it.
-    const gap = 12;
-    const widths = els.map(el => el.offsetWidth);
-    const total = widths.reduce((a, b) => a + b, 0) + gap * (els.length - 1);
-    // More sections than the round edge can hold: slide the row so the chosen
-    // one and its neighbours stay on the glass.
-    const active = els.findIndex(el => el.classList.contains("active"));
-    const activeCentre = widths.slice(0, active).reduce((a, b) => a + b + gap, 0) + (widths[active] || 0) / 2 - total / 2;
-    const slack = Math.max(0, (total - CHIP_ROW_MAX) / 2);
-    let cum = -total / 2 - Math.max(-slack, Math.min(slack, active < 0 ? 0 : activeCentre));
-    els.forEach((el, i) => {
-      const theta = (((cum + widths[i] / 2) / CHIP_ARC_R) * 180) / Math.PI;
-      el.style.transform =
-        `translate(-50%, -50%) rotate(${theta.toFixed(3)}deg) translateY(${-CHIP_ARC_R}px)`;
-      cum += widths[i] + gap;
-    });
+    if (crateMore.childElementCount) {
+      const toggle = document.createElement("button");
+      toggle.id = "crate-more-toggle";
+      toggle.type = "button";
+      toggle.className = "crate-chip";
+      toggle.setAttribute("aria-controls", "crate-more");
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.innerHTML = 'More <svg class="panel-icon" aria-hidden="true"><use href="/static/panel-icons.svg#down"/></svg>';
+      toggle.addEventListener("click", () => {
+        if (!shelfLaunch) setCrateMenu(crateMore.hidden);
+      });
+      crateChips.appendChild(toggle);
+    }
   }
 
   // A background refresh must not move the shelf under someone's finger, or
   // send them back to the first record.
   function rebuildCrateInPlace() {
-    if (crateDrag) { crateRebuildPending = true; return; }
+    if (crateDrag || shelfLaunch) { crateRebuildPending = true; return; }
     crateRebuildPending = false;
     const section = crateSection, focused = crateFocusedIndex();
     const focusedKey = crateItems[focused] ? (crateItems[focused].uri || "") : "";
@@ -3685,9 +3412,11 @@
     const focusIdx = crateFocusedIndex();
     for (let i = 0; i < crateCards.length; i++) {
       const el = crateCards[i];
-      const d = i * CRATE_SPACING - crateScroll;
+      const d = crateDistance(i);
       const ad = Math.abs(d);
-      if (ad > 720) {
+      if (ad >= 576) {
+        el.classList.remove("focused");
+        el.setAttribute("aria-selected", "false");
         el.setAttribute("aria-hidden", "true");
         el.style.opacity = "0";
         el.style.transform = "translate3d(-9999px,0,0)";
@@ -3701,16 +3430,13 @@
         queueCrateImage(el._imageUrl);
       }
       el.style.willChange = "transform";
-      const t = Math.max(-1, Math.min(1, d / 320));
-      const lift = 1 - Math.abs(t);
-      const x = 540 + d * 1.02 - CRATE_CARD / 2;
-      const y = CRATE_ROW_Y - lift * CRATE_LIFT - CRATE_CARD / 2;
-      const z = lift * 220;
-      const rotY = -t * 56;
-      const scale = 0.80 + lift * 0.40;
+      const t = Math.max(-1, Math.min(1, d / CRATE_SPACING));
+      const x = 540 + d - CRATE_CARD / 2;
+      const y = CRATE_ROW_Y - CRATE_CARD / 2;
+      const scale = 1 - .206 * Math.abs(t);
       el.style.transform =
-        `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, ${z.toFixed(1)}px) rotateY(${rotY.toFixed(1)}deg) scale(${scale.toFixed(3)})`;
-      el.style.opacity = ad > 560 ? String(Math.max(0, 1 - (ad - 560) / 140)) : "1";
+        `translate3d(${x.toFixed(1)}px, ${y}px, 0) perspective(970px) rotateY(${(-17 * t).toFixed(2)}deg) scale(${scale.toFixed(3)})`;
+      el.style.opacity = String(Math.max(0, 1 - .22 * Math.abs(t) - Math.max(0, (ad - 420) / 200)));
       el.style.zIndex = String(200 - Math.round(ad / 10));
       el.classList.toggle("focused", i === focusIdx);
       el.setAttribute("aria-selected", i === focusIdx ? "true" : "false");
@@ -3719,6 +3445,7 @@
       crateEl.setAttribute("aria-activedescendant", crateCards[focusIdx].id);
       crateCaptionIdx = focusIdx;
       capTitle.textContent = crateItems[focusIdx].title || "";
+      playLabel.textContent = crateItems[focusIdx].playable === false ? "Unavailable" : "Tap to play";
       const subtitle = crateItems[focusIdx].subtitle || "";
       capSub.textContent = crateRotationApproximation
         ? "Top-listening approximation" + (subtitle ? " · " + subtitle : "")
@@ -3749,28 +3476,49 @@
     }
   }
 
+  // Use the frontmost rendered face on both ends of a tap. Inverting the
+  // spacing ignores the overlap between covers and the space around them.
+  function touchedSleeve(e) {
+    const target = document.elementFromPoint(e.clientX, e.clientY);
+    return target && target.closest("#crate .crate-card");
+  }
+
+  function crateTap(drag, e) {
+    return !drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) <= 10 &&
+      drag.face && touchedSleeve(e) === drag.face;
+  }
+
   crateEl.addEventListener("pointerdown", e => {
-    if (!crateCards.length) return;
+    if (!crateCards.length || shelfLaunch || !e.isPrimary) {
+      if (crateDrag) crateDrag.moved = true;
+      return;
+    }
     try { crateEl.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ }
     crateDrag = {
       id: e.pointerId,
-      startX: e.clientX,
+      face: touchedSleeve(e),
+      startX: e.clientX, startY: e.clientY,
       startScroll: crateScroll,
       lastX: e.clientX,
       lastT: performance.now(),
       vel: 0,
-      moved: false,
+      // A tap during a glide is a brake. It must never start playback.
+      moved: crateTarget !== null && Math.abs(crateTarget - crateScroll) > 3,
     };
   });
 
   crateEl.addEventListener("pointermove", e => {
     if (!crateDrag || e.pointerId !== crateDrag.id) return;
     const now = performance.now();
-    if (Math.abs(e.clientX - crateDrag.startX) > 9) crateDrag.moved = true;
-    let next = crateDrag.startScroll - (e.clientX - crateDrag.startX);
-    const max = crateMaxScroll();
-    if (next < 0) next *= 0.35;                       // rubber band
-    else if (next > max) next = max + (next - max) * 0.35;
+    const dx = e.clientX - crateDrag.startX, dy = e.clientY - crateDrag.startY;
+    if (Math.hypot(dx, dy) > 10) crateDrag.moved = true;
+    if (!crateDrag.moved || (Math.abs(dx) < 10 && crateDrag.startScroll === crateScroll)) return;
+    let next = crateDrag.startScroll - dx;
+    if (crateItems.length < 3) {
+      const max = crateMaxScroll();
+      if (next < 0) next *= 0.35;
+      else if (next > max) next = max + (next - max) * 0.35;
+    }
     const dtm = Math.max(1, now - crateDrag.lastT);
     crateDrag.vel = 0.75 * crateDrag.vel + 0.25 * (-(e.clientX - crateDrag.lastX) / dtm);
     crateDrag.lastX = e.clientX;
@@ -3787,40 +3535,28 @@
     crateDrag = null;
     if (crateRebuildPending) rebuildCrateInPlace();
     scheduleAnimation(true);
-    const max = crateMaxScroll();
-
-    if (!drag.moved) {
-      // In browse mode the parked mini-disc overlaps the top of this band —
-      // a tap there means "back to the player", so let it bubble to the
-      // viewport handler instead of gliding the crate.
-      if (state.browsing && Math.abs(e.clientX - 540) <= 150 && e.clientY <= 320) return;
-      // Tap — invert the layout to find which record was touched.
-      const d = (e.clientX - 540) / 1.02;
-      const idx = Math.round((crateScroll + d) / CRATE_SPACING);
-      if (idx >= 0 && idx < crateItems.length) {
-        const offset = Math.abs(d - (idx * CRATE_SPACING - crateScroll));
-        if (idx === crateFocusedIndex() && offset < CRATE_CARD * 0.7) {
-          launchItem(crateItems[idx]);   // tap the focused record → play it
-        } else {
-          crateTarget = Math.min(max, Math.max(0, idx * CRATE_SPACING));
-        }
-      }
+    if (crateTap(drag, e)) {
+      const idx = crateCards.indexOf(drag.face);
+      if (idx < 0) return;
+      crateTarget = crateScroll + crateDistance(idx);
+      if (idx === crateFocusedIndex()) launchItem(crateItems[idx]);
       return;
     }
     // Flick — project the velocity forward, snap to the nearest record.
-    const projected = crateScroll + drag.vel * 260;
-    crateTarget = Math.min(max, Math.max(0, Math.round(projected / CRATE_SPACING) * CRATE_SPACING));
+    const projected = crateScroll + (performance.now() - drag.lastT < 100 ? drag.vel * 260 : 0);
+    crateTarget = snapCrate(projected);
   }
   crateEl.addEventListener("pointerup", crateRelease);
   crateEl.addEventListener("pointercancel", e => {
     if (!crateDrag || e.pointerId !== crateDrag.id) return;
     crateDrag = null;
-    crateTarget = Math.min(crateMaxScroll(), Math.max(0, Math.round(crateScroll / CRATE_SPACING) * CRATE_SPACING));
+    crateTarget = snapCrate(crateScroll);
+    if (crateRebuildPending) rebuildCrateInPlace();
     scheduleAnimation(true);
   });
 
   crateEl.addEventListener("keydown", e => {
-    if (!crateItems.length) return;
+    if (!crateItems.length || shelfLaunch) return;
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       launchItem(crateItems[crateFocusedIndex()]);
@@ -3829,58 +3565,113 @@
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     const direction = e.key === "ArrowRight" ? 1 : -1;
-    const next = Math.max(0, Math.min(crateItems.length - 1, crateFocusedIndex() + direction));
-    crateTarget = next * CRATE_SPACING;
+    crateTarget = snapCrate(crateScroll + direction * CRATE_SPACING);
     crateScroll = crateTarget;
     layoutCrate();
     armBrowseTimeout();
   });
 
+  const PLAY_TIMEOUT_MS = 10000;
+  const PLAY_UNCONFIRMED = "Playback not confirmed. Check Spotify.";
+
+  function playbackSnapshot() {
+    return { ...state, position: currentProgressMs(), profileRevision: crateProfileRevision };
+  }
+
+  // Match the requested context against *fresh* receiver data. A successful
+  // POST (especially a 202) does not say what is currently on the platter.
+  function playbackMatches(item, trackUri, prior, confirmed) {
+    if (!state.trackId || !state.isPlaying || state.stale || state.lastUpdate <= prior.lastUpdate) return false;
+    if (trackUri && state.trackUri !== trackUri) return false;
+    const album = item.uri.startsWith("spotify:album:") ? item.uri.slice(14) : "";
+    if (album && state.albumId !== album) return false;
+    // The public receiver state deliberately exposes no playlist identifier.
+    // For a playlist, require evidence of a switch, resume or restart.
+    const switchedAlbums = prior.albumId && state.albumId && state.albumId !== prior.albumId;
+    const changed = !prior.isPlaying || state.playbackKey !== prior.playbackKey ||
+      !!switchedAlbums || state.progressMs + 500 < prior.position;
+    return changed || (confirmed && !!(trackUri || album));
+  }
+
+  async function confirmPlayback(options) {
+    const {item, trackUri, signal, prior, confirmed} = options;
+    const until = performance.now() + PLAY_TIMEOUT_MS;
+    let nextPoll = 0;
+    while (performance.now() < until && !(signal && signal.aborted) &&
+           crateProfileRevision === prior.profileRevision) {
+      if (playbackMatches(item, trackUri, prior, confirmed)) return true;
+      if (performance.now() >= nextPoll) {
+        nextPoll = performance.now() + 1000;
+        poll("play-confirm");   // reads only, single-flight even with SSE
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    return false;
+  }
+
+  function cancelShelfLaunch() {
+    if (!shelfLaunch) return;
+    shelfLaunch.abort();
+    shelfLaunch = null;
+    shelf.classList.remove("launching");
+    crateEl.removeAttribute("aria-busy");
+    crateCaptionIdx = -1;
+    layoutCrate();
+    if (state.trackId && !state.browsing) shelf.classList.remove("visible");
+    if (crateRebuildPending && crateData) rebuildCrateInPlace();
+  }
+
   async function launchItem(item) {
-    if (performance.now() - shelfLaunchedAt < 4000) return;
-    shelfLaunchedAt = performance.now();
+    if (shelfLaunch || !item) return;
+    if (item.playable === false) {
+      showPlayerNotice("This album is unavailable on Spotify.");
+      return;
+    }
+    const prior = playbackSnapshot();
     const launchProfileRevision = crateProfileRevision;
     const launchProfileEpoch = crateProfileEpoch;
+    const request = new AbortController();
+    const timeout = setTimeout(() => request.abort(), PLAY_TIMEOUT_MS);
+    shelfLaunch = request;
+    shelf.classList.add("launching");
+    crateEl.setAttribute("aria-busy", "true");
+    playLabel.textContent = "Starting…";
+    clearPlayerNotice();
     try {
       const r = await fetch("/api/idle/play", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ uri: item.uri, profile_epoch: launchProfileEpoch }),
+        signal: request.signal,
       });
-      let responseData = {};
-      try { responseData = await r.json(); } catch (e2) { /* empty success is valid */ }
+      const responseData = await readControlResponse(r);
+      if (shelfLaunch !== request || launchProfileRevision !== crateProfileRevision) return;
       if (r.status === 409 && responseData.code === "profile_changed") {
         applyCrateProfileSignal(responseData, { required: true, forceClear: true });
         queueCrateRefreshForProfile();
-        shelfLaunchedAt = -Infinity;
-        showWledToast("The active listener changed — refreshing their crate");
+        showPlayerNotice("Listener changed. Refreshing the shelf…");
         return;
       }
       if (!r.ok) {
-        const msg = responseData.error || "";
-        throw new Error(msg || ("idle play failed: " + r.status));
+        showPlayerNotice(/not ready/i.test(responseData.error || "")
+          ? "Choose Pi Display in Spotify to start playback."
+          : "Couldn’t start this record. Check Spotify.");
+        return;
       }
-      // A profile-bearing playback/SSE update may beat this response back to
-      // the kiosk. Do not complete an old listener's launch after handoff.
-      if (launchProfileRevision !== crateProfileRevision) {
-        invalidateCrateContents();
-        queueCrateRefreshForProfile();
-        shelfLaunchedAt = -Infinity;
-        showWledToast("The active listener changed — refreshing their crate");
+      const ok = await confirmPlayback({item, prior, signal: request.signal,
+        confirmed: r.status !== 202 && responseData.status !== "unconfirmed"});
+      if (shelfLaunch !== request || launchProfileRevision !== crateProfileRevision) return;
+      if (!ok) {
+        showPlayerNotice(PLAY_UNCONFIRMED);
         return;
       }
       shelf.classList.remove("visible");
-      exitBrowse(); // zoom the platter back up for the new record
-      startRecordFlip("next"); // pull the record onto the platter
-      setTimeout(poll, 600);
-      setTimeout(poll, 1800);
-    } catch (e) {
-      shelfLaunchedAt = -Infinity;
-      // "not ready" = go-librespot has no stored session yet. One Spotify
-      // Connect visit fixes it for good (credentials persist from then on).
-      showWledToast(/not ready/i.test(e.message)
-        ? "One-time setup: pick “Pi Display” in Spotify once — then the shelf can start music by itself"
-        : "Couldn't start playback — speaker not ready");
+      exitBrowse();
+    } catch (error) {
+      if (shelfLaunch === request) showPlayerNotice(PLAY_UNCONFIRMED);
+    } finally {
+      clearTimeout(timeout);
+      if (shelfLaunch === request) cancelShelfLaunch();
     }
   }
 
@@ -3947,8 +3738,9 @@
   }
 
   function clearCrateUi(showEmptyMessage) {
-    crateSection = builtCrateSection = null;
     crateRebuildPending = false;
+    cancelShelfLaunch();
+    crateSection = builtCrateSection = null;
     crateItems = [];
     crateCards = [];
     crateDrag = null;
@@ -3957,20 +3749,23 @@
     crateCaptionIdx = -1;
     crateRotationApproximation = false;
     shelfRenderKey = "empty";
+    setCrateMenu(false);
     crateChips.replaceChildren();
+    crateMore.replaceChildren();
     crateBelt.replaceChildren();
+    playLabel.textContent = "";
     crateEl.removeAttribute("aria-activedescendant");
     crateReflection.style.display = "none";
     crateReflection.style.backgroundImage = "";
     capTitle.textContent = showEmptyMessage ? "No records available" : "";
     capSub.textContent = showEmptyMessage
       ? crateProfileState === "linked"
-        ? "This linked crate is empty right now"
+        ? "This linked library is empty right now"
         : crateProfileState === "reauth_required"
           ? "Link this household Spotify account again to restore its albums and playlists"
           : crateProfileState === "unlinked"
           ? "Link a household Spotify account to add its albums and playlists"
-          : "Choose Pi Display in Spotify; unlinked listeners use House picks"
+          : "Choose Pi Display in Spotify for House picks"
       : "";
   }
 
@@ -4110,15 +3905,11 @@
   }
 
   async function updateShelf() {
+    if (shelfLaunch) return;
     if (state.trackId && !state.browsing) {
       shelf.classList.remove("visible");
       return;
     }
-    // Just launched something — keep the *idle* shelf hidden while the receiver
-    // starts up. But if the user has pinched back into browse mode they want the
-    // crate NOW, so don't let the startup window swallow a deliberate re-entry.
-    if (!state.browsing && performance.now() - shelfLaunchedAt < 10000) return;
-
     const now = performance.now();
     if ((!crateData || now - shelfFetchedAt > CRATE_CACHE_MS) && now >= shelfRetryAt) {
       const refresh = refreshCrateData();
@@ -4162,6 +3953,7 @@
     state.browsing = false;
     viewport.classList.remove("browsing");
     if (browseTimer) { clearTimeout(browseTimer); browseTimer = null; }
+    setCrateMenu(false);
     if (state.trackId) shelf.classList.remove("visible");
     // The shelf only hid the platter. If the music is still going, rejoin it at
     // speed: the motor start is for playback that really was stopped.
@@ -4177,29 +3969,25 @@
 
   // Tap the parked cover (top of screen) to return to the player.
   viewport.addEventListener("click", e => {
-    if (!state.browsing) return;
-    if (Math.abs(e.clientX - 540) <= 150 && e.clientY <= 300) exitBrowse();
+    if (state.browsing && e.target.closest("#platter")) exitBrowse();
   });
 
-  // ── Track list (pinch-out) ──
-  // The record stays spinning but recedes behind a scrim; a center-focused
-  // picker of the album's tracks rises over it. Tap a track to play the album
-  // from there; tap aside (off the list column) to dismiss.
+  // ── Tracks (dock or pinch-out) ──
+  // A native list preserves scroll and supports keyboard navigation.
   const tlEl = $("tracklist");
   const tlPicker = $("tl-picker");
   const tlStatus = $("tl-status");
   const tlAlbumEl = tlEl.querySelector(".tl-album");
   const tlArtistEl = tlEl.querySelector(".tl-artist");
-  const TL_ROW_PX = 96;        // vertical spacing between rows (1080 space)
-  const TL_CENTER = 330;       // picker mid-line (height 660 / 2)
+  const tlArt = $("tl-art");
+  const tlCloseBtn = $("tl-close");
   const tracklistCache = new Map(); // bounded insertion-order LRU: albumId -> tracks
   let tlTracks = [];
   let tlRows = [];
-  let tlOffset = 0;            // float index centered on the mid-line
-  let tlSnapRaf = null;
-  let tlDragMoved = false;
   let tlTimer = null;
-  let tlLaunchAt = -Infinity;
+  let tlCommand = null;
+  let tlLoadedAlbum = "";
+  let tlReturnPosition = null;
   let tlRequestEpoch = 0;
   let tlAbortController = null;
   let tlRestoreFocus = null;
@@ -4218,66 +4006,35 @@
     return tlViewAlbum ? tlViewAlbum.album_id : (state.albumId || "");
   }
 
-  // Tracklist highlight uses the guarded UI accent — same tint as the rest of
-  // the chrome, and never goes muddy on dark artwork like the raw accent could.
-  function tlAccent() { return uiAccentCss; }
-
-  function tlLayout() {
-    for (let i = 0; i < tlRows.length; i++) {
-      const d = i - tlOffset, ad = Math.abs(d);
-      const y = TL_CENTER + d * TL_ROW_PX;
-      const scale = Math.max(0.6, 1 - 0.085 * ad);
-      const op = ad > 3.6 ? 0 : Math.max(0, 1.12 - 0.30 * ad);
-      const row = tlRows[i];
-      row.style.transform = `translateY(${y}px) scale(${scale.toFixed(3)})`;
-      row.style.opacity = op.toFixed(3);
-      row.style.pointerEvents = ad > 3.6 ? "none" : "auto";
-      if (!row._current) {
-        const t = row.querySelector(".tl-title");
-        t.style.color = `rgba(255,255,255,${(0.4 + 0.5 * Math.max(0, 1 - ad * 0.5)).toFixed(2)})`;
+  function tlUpdateHighlight() {
+    const current = tlTracks.findIndex(t => t.uri === state.trackUri && !tlViewAlbum);
+    tlRows.forEach((row, i) => {
+      const playing = i === current;
+      if (row.classList.contains("tl-current") === playing) return;
+      row.classList.toggle("tl-current", playing);
+      const number = row.querySelector(".tl-num");
+      if (playing) {
+        row.setAttribute("aria-current", "true");
+        number.innerHTML = '<svg class="panel-icon" aria-hidden="true"><use href="/static/panel-icons.svg#bars"/></svg>';
+      } else {
+        row.removeAttribute("aria-current");
+        number.textContent = tlTracks[i].number || i + 1;
       }
-    }
-  }
-
-  function tlAnimateTo(target) {
-    cancelAnimationFrame(tlSnapRaf);
-    if (REDUCED_MOTION) {
-      tlOffset = target;
-      tlLayout();
-      return;
-    }
-    const step = () => {
-      tlOffset += (target - tlOffset) * 0.22;
-      if (Math.abs(target - tlOffset) < 0.004) { tlOffset = target; tlLayout(); return; }
-      tlLayout();
-      tlSnapRaf = requestAnimationFrame(step);
-    };
-    step();
-  }
-
-  function tlSnap() {
-    tlAnimateTo(Math.max(0, Math.min(tlTracks.length - 1, Math.round(tlOffset))));
+    });
+    return current;
   }
 
   function buildTlRows() {
-    tlPicker.innerHTML = "";
+    tlPicker.replaceChildren();
     tlRows = [];
-    if (tlTracks.length) tlStatus.textContent = "";
-    else if (!tlStatus.textContent) tlStatus.textContent = "No tracks are available for this album.";
-    // The EQ marker belongs only to the record actually on the platter.
-    const viewingPlaying = !tlViewAlbum || tlViewAlbum.album_id === state.albumId;
-    const curUri = viewingPlaying ? (state.trackUri || "") : "";
-    let curIdx = 0;
+    tlLoadedAlbum = tlViewKey();
+    if (!tlTracks.length && !tlStatus.textContent) tlStatus.textContent = "No tracks available.";
     tlTracks.forEach((t, i) => {
       const row = document.createElement("button");
       row.type = "button";
       row.className = "tl-row";
-      const isCur = t.uri === curUri;
-      if (isCur) { row.classList.add("tl-current"); row._current = true; curIdx = i; }
-      row.setAttribute("role", "option");
-      row.setAttribute("aria-selected", isCur ? "true" : "false");
-      row.tabIndex = -1;
-      row.dataset.key = String(t.id || t.uri || [t.name || "", t.duration_ms || 0, i].join("|"));
+      row.disabled = !!tlCommand;
+      row.dataset.key = String(t.id || t.uri || i);
       const num = document.createElement("span");
       num.className = "tl-num";
       num.textContent = t.number || (i + 1);
@@ -4287,19 +4044,18 @@
       const dur = document.createElement("span");
       dur.className = "tl-dur";
       dur.textContent = fmt(t.duration_ms || 0);
-      if (isCur) { num.style.color = tlAccent(); title.style.color = tlAccent(); }
       row.append(num, title, dur);
-      row.addEventListener("click", ev => {
-        ev.stopPropagation();
-        if (tlDragMoved) return;
-        playTrack(t.uri);
-      });
+      row.addEventListener("click", () => playTrack(t.uri));
       tlPicker.appendChild(row);
       tlRows.push(row);
     });
-    tlOffset = curIdx;
-    if (tlRows[curIdx]) tlRows[curIdx].tabIndex = 0;
-    tlLayout();
+    const current = tlUpdateHighlight();
+    // Only opening a different album may scroll. Preserve the listener's
+    // place through an automatic same-album track change or a visit to More.
+    tlPicker.scrollTop = !tlViewAlbum && tlReturnPosition && tlReturnPosition.album === tlLoadedAlbum
+      ? tlReturnPosition.scrollTop
+      : current < 0 ? 0 : tlRows[current].offsetTop - tlPicker.clientHeight / 2 + tlRows[current].offsetHeight / 2;
+    if (!tlViewAlbum) tlReturnPosition = null;
   }
 
   async function loadTracklist() {
@@ -4317,7 +4073,8 @@
       return;
     }
     tlTracks = [];
-    tlPicker.innerHTML = "";
+    tlRows = [];
+    tlPicker.replaceChildren();
     tlStatus.textContent = "Loading album tracks…";
     try {
       const url = key ? "/api/album/tracks?album_id=" + encodeURIComponent(key) : "/api/album/tracks";
@@ -4325,6 +4082,7 @@
       if (epoch !== tlRequestEpoch || key !== tlViewKey() || !state.tracklisting) return;
       if (r.ok) {
         const d = await r.json();
+        if (epoch !== tlRequestEpoch || key !== tlViewKey() || !state.tracklisting) return;
         tlTracks = (d && d.tracks) || [];
         if (d && d.album_id && tlTracks.length) {
           tracklistCache.delete(d.album_id);
@@ -4336,7 +4094,7 @@
         tlTracks = [];
         tlStatus.textContent = r.status === 401 || r.status === 403
           ? "Owner authorisation is required to browse this album."
-          : "Album tracks could not be loaded. Tap aside to close.";
+          : "Album tracks could not be loaded.";
       }
     } catch (e) {
       if (e && e.name === "AbortError") return;
@@ -4346,39 +4104,42 @@
     } finally {
       if (epoch === tlRequestEpoch) tlAbortController = null;
     }
-    if (state.tracklisting) {
-      buildTlRows();
-      const focused = tlRows[Math.round(tlOffset)];
-      if (focused) focused.focus({ preventScroll: true });
-    }
+    if (state.tracklisting) buildTlRows();
   }
 
-  function refreshTracklist() {
+  function renderTlHeader() {
+    const art = tlViewAlbum ? tlViewAlbum.image : state.artUrl;
+    tlArt.style.backgroundImage = art ? cssUrl(art) : "";
+    tlAlbumEl.textContent = (tlViewAlbum ? tlViewAlbum.title : state.albumName) || "This record";
+    tlArtistEl.textContent = (tlViewAlbum ? tlViewAlbum.subtitle || tlShelf.artistName : state.artistName) || "";
+  }
+
+  function refreshTracklist(artistChanged) {
     if (!state.tracklisting) return;
-    if (tlViewAlbum) {
-      // The browsed record just went on (Put it on / a row tap that didn't
-      // close us) — fold back to the playing view. Otherwise keep browsing:
-      // a track change elsewhere shouldn't yank the shelf out of your hands.
-      if (tlViewAlbum.album_id === state.albumId) { tlSetView(null); return; }
+    if (artistChanged) {
+      tlShelf = { artistName: "", albums: [] };
       renderTlRail();
+      loadTlShelf();
+    }
+    if (tlViewAlbum) {
+      if (artistChanged || tlViewAlbum.album_id === state.albumId) tlSetView(null);
       return;
     }
-    tlAlbumEl.textContent = state.albumName || "";
-    tlArtistEl.textContent = state.artistName || "";
-    loadTracklist();
+    renderTlHeader();
+    if (tlRows.length && tlLoadedAlbum && tlLoadedAlbum === tlViewKey()) tlUpdateHighlight();
+    else loadTracklist();
   }
 
-  // Re-target the modal at a shelf album (or back to the playing record).
   function tlSetView(album) {
+    if (album && !tlViewAlbum) {
+      tlReturnPosition = { album: state.albumId, scrollTop: tlPicker.scrollTop };
+    }
     tlViewAlbum = album;
     tlEl.classList.toggle("tl-browsing", !!album);
-    tlAlbumEl.textContent = album ? (album.title || "") : (state.albumName || "");
-    tlArtistEl.textContent = album
-      ? (album.subtitle || tlShelf.artistName || "")
-      : (state.artistName || "");
-    renderTlRail();
+    renderTlHeader();
     loadTracklist();
     armTlTimeout();
+    (album ? tlBackBtn : tlCloseBtn).focus({ preventScroll: true });
   }
 
   async function loadTlShelf() {
@@ -4387,6 +4148,7 @@
       const r = await fetch("/api/artist/albums", { credentials: "same-origin" });
       if (epoch !== tlShelfEpoch || !state.tracklisting) return;
       const d = r.ok ? await r.json() : null;
+      if (epoch !== tlShelfEpoch || !state.tracklisting) return;
       tlShelf = {
         artistName: d && d.artist ? (d.artist.name || "") : "",
         albums: (d && d.albums) || [],
@@ -4409,84 +4171,19 @@
       const s = document.createElement("button");
       s.type = "button";
       s.className = "tl-sleeve";
+      s.disabled = !!tlCommand;
       s.title = a.title || "";
       s.setAttribute("aria-label", a.title || "Album");
       if (a.image) s.style.backgroundImage = cssUrl(a.image);
-      if (tlViewAlbum && tlViewAlbum.album_id === a.album_id) s.classList.add("sel");
-      s.addEventListener("click", e => {
-        // Stop here: tlSetView rebuilds this rail mid-dispatch, and a
-        // detached target would read as a "tap aside" to the dismiss handler.
-        e.stopPropagation();
-        tlSetView(tlViewAlbum && tlViewAlbum.album_id === a.album_id ? null : a);
-      });
+      s.addEventListener("click", () => tlSetView(a));
       tlRailSleeves.appendChild(s);
     }
   }
 
-  // The shelf's own controls must not read as wheel scrolls or gutter taps.
-  for (const el of [tlRailSleeves, tlBackBtn, tlPutOnBtn, tlStackBtn]) {
-    el.addEventListener("pointerdown", e => e.stopPropagation());
-  }
-  tlBackBtn.addEventListener("click", e => { e.stopPropagation(); tlSetView(null); });
-
-  tlPutOnBtn.addEventListener("click", async e => {
-    e.stopPropagation();
-    if (!tlViewAlbum || performance.now() - tlLaunchAt < 1500) return;
-    tlLaunchAt = performance.now();
-    const album = tlViewAlbum;
-    try {
-      const r = await fetch("/api/artist/play", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ uri: album.uri }),
-      });
-      if (!r.ok) throw new Error("artist-play failed: " + r.status);
-      closeTracklist();
-      startRecordFlip("next");   // pull the chosen record onto the platter
-      setTimeout(poll, 600);
-      setTimeout(poll, 1800);
-    } catch (e) {
-      tlLaunchAt = -Infinity;
-      showWledToast("Couldn't put that record on");
-    }
-  });
-
-  tlStackBtn.addEventListener("click", async e => {
-    e.stopPropagation();
-    if (!tlViewAlbum || performance.now() - tlLaunchAt < 1500) return;
-    tlLaunchAt = performance.now();
-    const album = tlViewAlbum;
-    try {
-      const r = await fetch("/api/control/queue", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ uri: album.uri }),
-      });
-      const d = r.ok ? await r.json() : null;
-      if (d && d.status === "unconfirmed") {
-        // It may have landed, so stacking again could play the record twice.
-        showWledToast(d.message || "The player did not confirm in time");
-        armTlTimeout();
-        return;
-      }
-      if (d && d.status === "partial") {
-        showWledToast("Stacked " + d.queued + " of " + d.of + " tracks");
-        armTlTimeout();
-        return;
-      }
-      if (r.status === 409) {
-        showWledToast("Another record is still being stacked");
-        return;
-      }
-      if (!d || d.status !== "ok") throw new Error("queue failed: " + r.status);
-      showWledToast("Stacked next · " + (album.title || "album") +
-        (d.queued ? " (" + d.queued + " tracks)" : ""));
-      armTlTimeout();
-    } catch (e) {
-      tlLaunchAt = -Infinity;
-      showWledToast("Couldn't stack that record");
-    }
-  });
+  tlBackBtn.addEventListener("click", () => tlSetView(null));
+  tlCloseBtn.addEventListener("click", closeTracklist);
+  tlPutOnBtn.addEventListener("click", () => playTrack());
+  tlStackBtn.addEventListener("click", () => playTrack(null, true));
 
   function openTracklist() {
     if (state.tracklisting || state.browsing || !state.trackId) return;
@@ -4498,16 +4195,10 @@
     tlEl.setAttribute("aria-hidden", "false");
     tlEl.focus({ preventScroll: true });
     scheduleAnimation(true); // hold the record still behind the list
-    // Progressive disclosure: the gesture hint retires after 3 viewings.
-    try {
-      const seen = +(localStorage.tlHintSeen || 0);
-      $("tl-hint").style.display = seen >= 3 ? "none" : "";
-      localStorage.tlHintSeen = seen + 1;
-    } catch (e) { /* storage unavailable — keep the hint */ }
     tlViewAlbum = null;
+    tlReturnPosition = null;
     tlEl.classList.remove("tl-browsing");
-    tlAlbumEl.textContent = state.albumName || "";
-    tlArtistEl.textContent = state.artistName || "";
+    renderTlHeader();
     loadTracklist();
     loadTlShelf();
     armTlTimeout();
@@ -4526,11 +4217,9 @@
     if (tlTimer) { clearTimeout(tlTimer); tlTimer = null; }
     if (tlAbortController) { tlAbortController.abort(); tlAbortController = null; }
     tlRequestEpoch++;
-    cancelAnimationFrame(tlSnapRaf);
+    cancelTrackCommand();
     tlPts.clear();
-    tlScroll = null;
     tlPinch = null;
-    tlDragMoved = false;
     if (wasOpen && tlRestoreFocus && typeof tlRestoreFocus.focus === "function") {
       tlRestoreFocus.focus({ preventScroll: true });
     }
@@ -4540,114 +4229,108 @@
 
   function armTlTimeout() {
     if (tlTimer) clearTimeout(tlTimer);
-    tlTimer = setTimeout(closeTracklist, 45000);
+    if (LOCAL_DISPLAY && state.tracklisting && !tlCommand) tlTimer = setTimeout(closeTracklist, 45000);
   }
 
-  async function playTrack(uri) {
-    if (performance.now() - tlLaunchAt < 1500) return;
-    tlLaunchAt = performance.now();
-    try {
-      // A row on a browsed shelf album starts THAT record from this track;
-      // a row on the playing record keeps today's behaviour.
-      const r = tlViewAlbum
-        ? await fetch("/api/artist/play", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ uri: tlViewAlbum.uri, skip_to_uri: uri }),
-          })
-        : await fetch("/api/album/play-track", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ uri }),
-          });
-      if (!r.ok) {
-        let msg = "";
-        try { msg = (await r.json()).error || ""; } catch (e2) {}
-        throw new Error(msg || ("play-track failed: " + r.status));
-      }
-      closeTracklist();
-      startRecordFlip("next");      // pull the chosen track onto the platter
-      setTimeout(poll, 600);
-      setTimeout(poll, 1800);
-    } catch (e) {
-      tlLaunchAt = -Infinity;
-      showWledToast("Couldn't start that track");
+  function setTrackBusy(busy) {
+    tlEl.setAttribute("aria-busy", String(busy));
+    for (const button of [tlPutOnBtn, tlStackBtn, tlBackBtn, ...tlRows, ...tlRailSleeves.children]) {
+      button.disabled = busy;
     }
   }
 
-  // One pointer tracker for the whole overlay drives BOTH interactions:
-  // one finger on the list column scrolls it; two fingers pinching in closes
-  // the tracklist (back to the player — same as tapping aside). Events on the
-  // rows/picker bubble up to #tracklist, so no pointer capture is needed.
-  const tlPts = new Map();        // pointerId -> {x, y}
-  let tlScroll = null;            // {id, y, o} active one-finger scroll
-  let tlPinch = null;             // {d0} active two-finger pinch
+  function cancelTrackCommand() {
+    if (!tlCommand) return;
+    tlCommand.abort();
+    tlCommand = null;
+    setTrackBusy(false);
+  }
+
+  async function playTrack(uri, queue = false) {
+    if (tlCommand || (!tlViewAlbum && !uri)) return;
+    const prior = playbackSnapshot();
+    const item = tlViewAlbum || { uri: "spotify:album:" + state.albumId };
+    const url = queue ? "/api/control/queue" : tlViewAlbum ? "/api/artist/play" : "/api/album/play-track";
+    const body = tlViewAlbum ? { uri: item.uri, skip_to_uri: uri || undefined } : { uri };
+    const request = new AbortController();
+    const timeout = setTimeout(() => request.abort(), queue ? 45000 : PLAY_TIMEOUT_MS);
+    tlCommand = request;
+    armTlTimeout();
+    setTrackBusy(true);
+    tlStatus.textContent = queue ? "Adding to queue…" : "Starting playback…";
+    try {
+      const r = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: request.signal,
+      });
+      const data = await readControlResponse(r);
+      if (tlCommand !== request || prior.profileRevision !== crateProfileRevision) return;
+      if (!r.ok) {
+        tlStatus.textContent = queue && r.status === 409 ? "Another album is being queued."
+          : queue ? "Couldn’t queue this album." : "Couldn’t start playback. Check Spotify.";
+        return;
+      }
+      const confirmed = r.status !== 202 && data.status !== "unconfirmed";
+      if (queue) {
+        tlStatus.textContent = !confirmed ? "Not confirmed. Check the queue in Spotify."
+          : data.status === "partial" ? "Added " + data.queued + " of " + data.of + ". Check Spotify."
+          : "Added to queue.";
+        return;
+      }
+      const ok = await confirmPlayback({ item, trackUri: uri, signal: request.signal, prior, confirmed });
+      if (tlCommand !== request || prior.profileRevision !== crateProfileRevision) return;
+      if (ok) closeTracklist();
+      else tlStatus.textContent = PLAY_UNCONFIRMED;
+    } catch (error) {
+      if (tlCommand === request) {
+        tlStatus.textContent = queue ? "Not confirmed. Check the queue in Spotify." : PLAY_UNCONFIRMED;
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (tlCommand === request) {
+        tlCommand = null;
+        setTrackBusy(false);
+        if (prior.playbackKey !== state.playbackKey || prior.albumId !== state.albumId) {
+          refreshTracklist(prior.albumId !== state.albumId || prior.artistName !== state.artistName);
+        }
+        armTlTimeout();
+      }
+    }
+  }
+
+  // Native one-finger scrolling and inertia. Two simultaneous contacts can
+  // still pinch back to the player, and three adjust display brightness.
+  const tlPts = new Map();
+  let tlPinch = null;
   function tlDist() {
-    const p = [...tlPts.values()];
-    return Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+    const [first, second] = tlPts.values();
+    return Math.hypot(first.x - second.x, first.y - second.y);
   }
   tlEl.addEventListener("pointerdown", e => {
+    if (e.target.closest("nav")) return;
     tlPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    armTlTimeout();
-    if (tlPts.size === 2) {
-      tlScroll = null;            // a second finger landed — it's a pinch, not a scroll
-      tlPinch = { d0: tlDist() };
-    } else if (tlPts.size === 1 && e.target.closest("#tl-picker")) {
-      tlScroll = { id: e.pointerId, y: e.clientY, o: tlOffset };
-      tlDragMoved = false;
-      cancelAnimationFrame(tlSnapRaf);
-    }
+    if (tlPts.size === 2) tlPinch = tlDist();
   });
   tlEl.addEventListener("pointermove", e => {
-    const p = tlPts.get(e.pointerId);
-    if (!p) return;
-    p.x = e.clientX; p.y = e.clientY;
-    if (tlPinch && tlPts.size >= 2) {
-      // Fingers drawn together past the commit distance → back to the player.
-      if (tlDist() - tlPinch.d0 <= -PINCH_COMMIT_PX) { tlPinch = null; closeTracklist(); }
-      return;
-    }
-    if (tlScroll && e.pointerId === tlScroll.id) {
-      const dy = e.clientY - tlScroll.y;
-      if (Math.abs(dy) > 5) tlDragMoved = true;
-      tlOffset = Math.max(0, Math.min(tlTracks.length - 1, tlScroll.o - dy / TL_ROW_PX));
-      tlLayout();
+    if (!tlPts.has(e.pointerId)) return;
+    tlPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (tlPinch && tlPts.size === 2 && tlPinch - tlDist() >= PINCH_COMMIT_PX) {
+      suppressTapUntil = performance.now() + 400;
+      closeTracklist();
     }
   });
   function tlPointerEnd(e) {
     tlPts.delete(e.pointerId);
-    if (tlScroll && e.pointerId === tlScroll.id) {
-      tlScroll = null;
-      if (tlDragMoved) tlSnap();
-      setTimeout(() => { tlDragMoved = false; }, 0); // let the row click see it first
-    }
     if (tlPts.size < 2) tlPinch = null;
   }
-  function tlPointerAbort(e) {
-    tlPts.delete(e.pointerId);
-    tlScroll = null;
-    tlPinch = null;
-    tlDragMoved = false;
-    tlSnap();
-  }
   tlEl.addEventListener("pointerup", tlPointerEnd);
-  tlEl.addEventListener("pointercancel", tlPointerAbort);
-  tlEl.addEventListener("lostpointercapture", tlPointerAbort);
-  tlPicker.addEventListener("wheel", e => {
-    e.preventDefault();
-    tlOffset = Math.max(0, Math.min(tlTracks.length - 1, tlOffset + (e.deltaY > 0 ? 0.5 : -0.5)));
-    tlLayout();
-    armTlTimeout();
-    clearTimeout(tlPicker._wt);
-    tlPicker._wt = setTimeout(tlSnap, 140);
-  }, { passive: false });
-
-  // Tap anywhere off the list column (gutters, scrim, header band) dismisses —
-  // except the artist shelf's own controls.
+  tlEl.addEventListener("pointercancel", tlPointerEnd);
+  tlEl.addEventListener("lostpointercapture", tlPointerEnd);
+  tlPicker.addEventListener("scroll", armTlTimeout, { passive: true });
   tlEl.addEventListener("click", e => {
-    if (tlDragMoved) return;
-    if (e.target.closest("#tl-picker, #tl-rail, #tl-actions, #tl-back")) return;
-    closeTracklist();
+    if (e.target === tlEl) closeTracklist();
   });
 
   tlEl.addEventListener("keydown", e => {
@@ -4656,25 +4339,20 @@
       closeTracklist();
       return;
     }
-    if (e.key === "Tab" && tlRows.length) {
-      e.preventDefault();
-      const row = tlRows[Math.max(0, Math.min(tlRows.length - 1, Math.round(tlOffset)))];
-      if (row) row.focus({ preventScroll: true });
+    if (e.key === "Tab") {
+      const buttons = [...tlEl.querySelectorAll("button:enabled")].filter(b => b.offsetParent !== null);
+      const first = buttons[0], last = buttons[buttons.length - 1];
+      if (document.activeElement === tlEl || document.activeElement === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
       return;
     }
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    if (!tlRows.length || !["ArrowDown", "ArrowUp"].includes(e.key)) return;
     e.preventDefault();
     const delta = e.key === "ArrowDown" ? 1 : -1;
-    // Count from the selected row: the list may still be gliding to it.
-    const selected = tlRows.findIndex(row => row.tabIndex === 0);
-    const target = Math.max(0, Math.min(tlTracks.length - 1,
-      (selected < 0 ? Math.round(tlOffset) : selected) + delta));
-    tlAnimateTo(target);
-    tlRows.forEach(row => { row.tabIndex = -1; });
-    const row = tlRows[target];
-    if (row) row.tabIndex = 0;
-    if (row) row.focus({ preventScroll: true });
-    armTlTimeout();
+    const idx = tlRows.indexOf(document.activeElement);
+    tlRows[Math.max(0, Math.min(tlRows.length - 1, idx + delta))].focus();
   });
 
   // ── Volume HUD (two-finger vertical drag) ──
@@ -4738,8 +4416,14 @@
         body: JSON.stringify({ percent: send }), signal: controller.signal,
       });
       if (!response.ok) throw new Error("Volume change was not accepted");
+      if (response.status === 202 && volPendingPct === null) {
+        showPlayerNotice("Volume change not confirmed. Check Spotify.");
+        volLastSetAt = -Infinity;
+        poll("volume-unconfirmed");
+      }
     } catch (error) {
-      showWledToast("Volume could not be changed. Check the player and try again.");
+      if (volPendingPct !== null) return;
+      showPlayerNotice("Volume could not be changed. Check Spotify.");
       volLastSetAt = -Infinity;
       poll("volume-failed");
     } finally {
@@ -4852,9 +4536,11 @@
     brightPendingIntent = null;
     brightSendInFlight = true;
     let retryDelay = null;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6000);
     try {
       const response = await fetch("/api/backlight", {
-        method: "POST",
+        method: "POST", signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(intent.command),
       });
@@ -4863,6 +4549,13 @@
         error.retryable = response.status === 408 || response.status === 425 ||
           response.status === 429 || response.status >= 500;
         throw error;
+      }
+      if (response.status === 202) {
+        if (!intent.command.mode && intent.revision === brightnessIntentRevision) {
+          showPlayerNotice("Brightness change not confirmed.");
+          setTimeout(fetchBrightnessState, 1000);
+        }
+        return;
       }
       let data = null;
       try { data = await response.json(); } catch (e) { /* a 204 is also valid */ }
@@ -4890,8 +4583,12 @@
         retryDelay = BRIGHTNESS_RETRY_DELAYS_MS[intent.retryCount];
         intent.retryCount++;
         brightPendingIntent = intent;
+      } else if (stillCurrent && !intent.command.mode) {
+        showPlayerNotice("Couldn’t adjust the display brightness.");
+        setTimeout(fetchBrightnessState, 1000);
       }
     } finally {
+      clearTimeout(timeout);
       brightSendInFlight = false;
       if (brightPendingIntent !== null) {
         const retryingSameIntent = brightPendingIntent === intent && retryDelay !== null;
@@ -4964,12 +4661,21 @@
   }
 
   async function commitSeek(positionMs) {
+    const track = state.playbackKey;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6000);
     try {
       const r = await fetch("/api/control/seek", {
-        method: "POST",
+        method: "POST", signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ position_ms: Math.round(positionMs) }),
       });
+      if (state.playbackKey !== track) return;
+      if (r.status === 202) {
+        showPlayerNotice("Seek not confirmed. Check Spotify.");
+        setTimeout(poll, 400);
+        return;
+      }
       if (r.ok) {
         state.progressMs = positionMs;
         state.lastUpdate = performance.now();
@@ -4978,7 +4684,8 @@
         return;
       }
     } catch (e) { /* receiver offline */ }
-    showWledToast("Couldn't move to that point in the track");
+    finally { clearTimeout(timeout); }
+    if (state.playbackKey === track) showPlayerNotice("Couldn’t move to that point in the track.");
   }
 
   // ── Playback transport: SSE signal + non-overlapping polling fallback ──
@@ -5040,6 +4747,7 @@
       state.playbackKey = null;
       state.isPlaying = false;
       state.isBuffering = false;
+      showBuffering(false);
       state.stale = false;
       state.progressMs = 0;
       state.durationMs = 1;
@@ -5070,6 +4778,7 @@
       lyricsWrap.classList.remove("visible");
       setSingleMode(false);
       setSpinTarget(0);
+      setPlayerMode(false);
       pauseBtn.setAttribute("aria-label", "Play");
       if (state.browsing) exitBrowse(); // track ended — idle shelf takes over
       updateWledChipVisibility();
@@ -5102,7 +4811,7 @@
     const now = performance.now();
 
     pill.classList.add("visible");
-    if (!state.browsing) shelf.classList.remove("visible");
+    if (!state.browsing && !shelfLaunch) shelf.classList.remove("visible");
 
     // Volume from the receiver — unless the user is mid-adjustment here.
     const devVol = (data.device || {}).volume_percent;
@@ -5116,7 +4825,21 @@
     // keep it fresh every poll so the pinch-out tracklist can load.
     const priorAlbumId = state.albumId;
     state.albumId = (track.album || {}).id || state.albumId;
-    if (!trackChanged && state.tracklisting && state.albumId !== priorAlbumId) refreshTracklist();
+    if (!trackChanged) {
+      const albumName = (track.album || {}).name || state.albumName;
+      const artistName = (track.artists || []).map(a => a.name).join(", ") || state.artistName;
+      const artistChanged = state.artistName !== artistName;
+      const albumChanged = state.albumId !== priorAlbumId || albumName !== state.albumName;
+      state.albumName = albumName;
+      if (artistChanged || (track.name && track.name !== state.trackName)) {
+        state.trackName = track.name || state.trackName;
+        state.artistName = artistName;
+        setPillMetadata(state.trackName, state.artistName, false);
+      }
+      if (state.tracklisting && !tlCommand && (albumChanged || artistChanged)) {
+        refreshTracklist(artistChanged || state.albumId !== priorAlbumId);
+      }
+    }
 
     // Track info — start the flip FIRST (before staging art) so the art swap
     // lands at the hidden 90° point instead of popping at a visible angle.
@@ -5125,7 +4848,8 @@
       // A manual skip already flipped via the swipe handler — if the poll
       // notices the track change just after that flip finished, don't play a
       // second one. (Mid-flip changes are staged into the running flip.)
-      if (hadTrack && !flipStartTime && !libraryPlaybackMotion &&
+      if (hadTrack && !utilityPanelOpen && !state.tracklisting && !state.browsing &&
+          !flipStartTime && !libraryPlaybackMotion &&
           // Infinity: a skip whose request is unanswered, so it has not flipped yet.
           (now - lastFlipStartedAt > 2600 || (pendingManualDirection && pendingManualAt === Infinity))) {
         startRecordFlip(pendingManualDirection || "next");
@@ -5142,10 +4866,12 @@
       state.trackId = spotifyTrackId(track) || newKey;
       state.trackUri = track.uri || (spotifyTrackId(track) ? "spotify:track:" + spotifyTrackId(track) : "");
       state.trackName = track.name || "";
-      state.artistName = (track.artists || []).map(a => a.name).join(", ");
+      const artistName = (track.artists || []).map(a => a.name).join(", ");
+      const artistChanged = state.artistName !== artistName;
+      state.artistName = artistName;
       state.albumName = (track.album || {}).name || "";
       state.albumId = (track.album || {}).id || ""; // new record — don't keep the last album's id
-      if (state.tracklisting) refreshTracklist(); // album changed under an open list
+      if (state.tracklisting && !tlCommand) refreshTracklist(artistChanged || state.albumId !== priorAlbumId);
       setPillMetadata(state.trackName, state.artistName, hadTrack);
 
       // Fetch lyrics for new track
@@ -5197,6 +4923,7 @@
     if (artUrl && (artUrl !== state.artUrl ||
         (artworkLoadFailedAt > 0 && now - artworkLoadFailedAt > 15000))) {
       state.artUrl = artUrl;
+      if (state.tracklisting && !tlCommand) renderTlHeader();
       loadArtworkBundle(artUrl);
     } else if (!artUrl && trackChanged) {
       stageNeutralArtwork(newKey);
@@ -5206,6 +4933,7 @@
     if (data.stale && platterRunning()) platterInterrupted = true;
     state.isPlaying = data.is_playing || false;
     state.isBuffering = !state.isPlaying && data.is_buffering === true;
+    showBuffering(state.isBuffering);
     state.progressMs = data.progress_ms || 0;
     state.durationMs = track.duration_ms || 1;
     state.lastUpdate = now;
@@ -5235,13 +4963,14 @@
       if (screenDimmed) setScreenDimmed(false);
     }
 
-    // Show controls when track is loaded
+    // Reveal Tracks in every dock as soon as the receiver reports a track,
+    // even while the platter's frame loop is parked behind an open menu.
+    setPlayerMode(!!state.trackId);
     skipPrev.classList.toggle("visible", !!state.trackId);
     skipNext.classList.toggle("visible", !!state.trackId);
     skipPrev.disabled = !state.trackId;
     skipNext.disabled = !state.trackId;
     pauseBtn.disabled = !state.trackId;
-    if (wledModal.classList.contains("open")) closeWledModal();
     updateWledChipVisibility();
     scheduleAnimation(true);
   }
@@ -5258,7 +4987,9 @@
     if (auth) {
       setConnectionMessage("Owner authorisation is required for this display.", "auth");
     } else if (outage) {
-      setConnectionMessage("Connection interrupted — showing last known playback.", "offline");
+      setConnectionMessage(!state.trackId || state.browsing
+        ? "Connection interrupted. Trying again…"
+        : "Connection interrupted. Showing the last track.", "offline");
       if (!state.stale && state.trackId) {
         state.progressMs = currentProgressMs();
         state.lastUpdate = performance.now();
@@ -5373,7 +5104,7 @@
 
   async function readControlResponse(resp) {
     try {
-      return await resp.json();
+      return await resp.json() || {};
     } catch(e) {
       return {};
     }
@@ -5387,10 +5118,10 @@
     pendingManualAt = Infinity;
     pendingManualProgress = currentProgressMs();
     const ok = await controlAction(direction);
-    if (pendingManualDirection !== direction) return ok; // already flipped
-    if (!ok) {
+    if (pendingManualDirection !== direction) return ok === true; // already flipped
+    if (ok !== true) {
       pendingManualDirection = null;
-      return ok;
+      return false;
     }
     pendingManualAt = performance.now();
     if (direction === "next") startRecordFlip("next");
@@ -5405,17 +5136,27 @@
       const data = await readControlResponse(resp);
       if (!resp.ok) {
         console.warn("Control failed:", action, data.error || resp.status);
-        showWledToast(resp.status === 401 || resp.status === 403
+        showPlayerNotice(resp.status === 401 || resp.status === 403
           ? "Owner authorisation is required"
           : "Playback control is unavailable");
         return false;
       }
       setTimeout(poll, 300);
       setTimeout(poll, 1100);
+      if (resp.status === 202 || data.status === "unconfirmed") {
+        showPlayerNotice(PLAY_UNCONFIRMED);
+        return "unconfirmed";
+      }
+      clearPlayerNotice();
       return true;
     } catch(e) {
       console.warn("Control request failed:", action, e);
-      showWledToast("The display isn't responding. Please try again.");
+      if (controller.signal.aborted) {
+        showPlayerNotice(PLAY_UNCONFIRMED);
+        poll("control-timeout");
+        return "unconfirmed";
+      }
+      showPlayerNotice("The display isn't responding. Please try again.");
       return false;
     } finally { clearTimeout(timeout); }
   }
@@ -5435,24 +5176,33 @@
 
   // ── Swipe gestures (skip track) ──
   let swipeGesture = null;
-  let lastSwipeAt = 0;
+  let lastSwipeAt = -Infinity;
+  let revealEdgePointer = null;
   let suppressTapUntil = 0;
-  const SWIPE_MAX_TIME = 800;
   const SWIPE_COOLDOWN = 900;
   const SWIPE_VERTICAL_RATIO = 0.55;
-  const SWIPE_MIN_VELOCITY = 0.25;
 
   // Pointer-generated clicks arrive after pointerup. Consume them during the
   // short suppression window so a completed multi-touch gesture cannot also
   // activate a sleeve, track row, shelf tab, or playback control beneath it.
   viewport.addEventListener("click", e => {
-    if (performance.now() >= suppressTapUntil) return;
+    if (e.pointerId === revealEdgePointer && e.detail && e.target.closest(".skip-btn")) {
+      revealEdgePointer = null;
+    } else if (performance.now() >= suppressTapUntil) return;
     e.preventDefault();
     e.stopImmediatePropagation();
   }, true);
 
   function swipeThreshold() {
     return Math.max(96, viewport.clientWidth * 0.1);
+  }
+
+  // Preview and commit use the same distance, direction and cooldown.
+  // Pulling back before release cancels, regardless of how long it took.
+  function swipeStrength(dx, dy, now) {
+    if (now - lastSwipeAt < SWIPE_COOLDOWN || Math.abs(dx) <= 18 ||
+        Math.abs(dy) > Math.abs(dx) * SWIPE_VERTICAL_RATIO) return 0;
+    return Math.min(1, Math.abs(dx) / swipeThreshold());
   }
 
   function swipeActionForDelta(dx) {
@@ -5468,11 +5218,10 @@
     }
   }
 
-  function showSwipeFeedback(dx) {
+  function showSwipeFeedback(dx, strength) {
     if (!state.trackId) return;
     const target = swipeActionForDelta(dx) === "next" ? skipNext : skipPrev;
     const other = target === skipNext ? skipPrev : skipNext;
-    const strength = Math.min(Math.abs(dx) / swipeThreshold(), 1);
 
     other.classList.remove("dragging");
     other.style.setProperty("--swipe-strength", "0");
@@ -5682,16 +5431,12 @@
     // content underneath the three fingers.
     if (crateDrag) {
       crateDrag = null;
-      const max = crateMaxScroll();
-      crateTarget = Math.min(max, Math.max(0,
-        Math.round(crateScroll / CRATE_SPACING) * CRATE_SPACING));
+      crateTarget = snapCrate(crateScroll);
+      if (crateRebuildPending) rebuildCrateInPlace();
     }
     if (state.tracklisting) {
       tlPts.clear();
-      tlScroll = null;
       tlPinch = null;
-      tlDragMoved = true;
-      cancelAnimationFrame(tlSnapRaf);
     }
 
     brightnessGesture = {
@@ -5743,17 +5488,19 @@
     }
     if (aborted) brightnessHud.classList.remove("visible");
     suppressTapUntil = performance.now() + 700;
-    if (state.tracklisting) {
-      tlSnap();
-      setTimeout(() => { if (!tlScroll) tlDragMoved = false; }, 750);
-    }
     if (brightnessModeSyncPending) syncScreenBrightness();
     return true;
   }
 
   viewport.addEventListener("pointerdown", e => {
-    noteActivity(); // wakes the retired skip arrows and extends open panels
-    if (e.target.closest("#wled-modal, .utility-modal, #display-nav")) return;
+    // Capture visibility before noteActivity wakes the arrows. Only consume
+    // the click from this contact, never a swipe, a key or the next tap.
+    if (e.isPrimary) {
+      revealEdgePointer = viewport.classList.contains("controls-idle") &&
+        e.target.closest(".skip-btn:not(:focus-visible)") ? e.pointerId : null;
+    }
+    noteActivity();
+    if (e.target.closest("#light-prompt, .utility-modal, .music-dock")) return;
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (multiTouchDrain || brightnessGesture) return;
 
@@ -5765,7 +5512,7 @@
       return;
     }
     if (state.browsing) return; // browse mode: sleeve taps + mini-disc only
-    if (state.tracklisting) return; // tracklist open: picker scroll + gutter taps only
+    if (state.tracklisting) return; // native list scrolling and Tracks gestures
 
     if (activePointers.size === 2 && state.trackId && !mtGesture) {
       startMtGesture();
@@ -5774,9 +5521,7 @@
         pointerId: e.pointerId,
         startX: e.clientX,
         startY: e.clientY,
-        startTime: performance.now(),
         captured: false,
-        swipeInProgress: false,
       };
       clearSwipeFeedback();
     }
@@ -5806,15 +5551,13 @@
 
     const dx = e.clientX - swipeGesture.startX;
     const dy = e.clientY - swipeGesture.startY;
-    const horizontalEnough = Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(dy) * 1.25;
-
-    swipeGesture.swipeInProgress = horizontalEnough;
-    if (horizontalEnough) {
+    const strength = swipeStrength(dx, dy, performance.now());
+    if (strength) {
       if (!swipeGesture.captured && viewport.setPointerCapture) {
         viewport.setPointerCapture(e.pointerId);
         swipeGesture.captured = true;
       }
-      showSwipeFeedback(dx);
+      showSwipeFeedback(dx, strength);
       e.preventDefault();
     } else {
       clearSwipeFeedback();
@@ -5846,20 +5589,7 @@
     const now = performance.now();
     const dx = e.clientX - swipeGesture.startX;
     const dy = e.clientY - swipeGesture.startY;
-    const dt = Math.max(now - swipeGesture.startTime, 1);
-    const absX = Math.abs(dx);
-    const absY = Math.abs(dy);
-    const threshold = swipeThreshold();
-    const velocity = absX / dt;
-    const canSwipeAgain = now - lastSwipeAt >= SWIPE_COOLDOWN;
-    const shouldSkip =
-      canSwipeAgain &&
-      dt <= SWIPE_MAX_TIME &&
-      absX >= threshold &&
-      absY <= absX * SWIPE_VERTICAL_RATIO &&
-      velocity >= SWIPE_MIN_VELOCITY;
-
-    if (shouldSkip) {
+    if (swipeStrength(dx, dy, now) === 1) {
       const action = swipeActionForDelta(dx);
       lastSwipeAt = now;
       suppressTapUntil = now + 650;
@@ -5867,6 +5597,7 @@
       requestSkip(action).then(ok => { if (ok) confirmSwipe(action); });
       e.preventDefault();
     } else {
+      if (swipeGesture.captured || Math.hypot(dx, dy) > 18) suppressTapUntil = now + 150;
       clearSwipeFeedback();
     }
 
@@ -5911,11 +5642,13 @@
     multiTouchDrain = false;
     cancelSwipe();
     clearSwipeFeedback();
-    crateDrag = null;
+    if (crateDrag) {
+      crateDrag = null;
+      crateTarget = snapCrate(crateScroll);
+      if (crateRebuildPending) rebuildCrateInPlace();
+    }
     tlPts.clear();
-    tlScroll = null;
     tlPinch = null;
-    tlDragMoved = false;
     platter.classList.remove("no-transition");
     platter.style.transform = "";
   }
@@ -5976,133 +5709,51 @@
   // ── Prevent all image/element dragging ──
   document.addEventListener("dragstart", e => e.preventDefault());
 
-  // ── WLED setup affordance ──
+  // ── Passive light discovery. The Settings form owns every edit. ──
+  const lightPrompt = $("light-prompt");
   const wledChip = $("wled-chip");
-  const wledChipLabel = wledChip.querySelector(".label");
-  const wledModal = $("wled-modal");
-  const wledList = $("wled-list");
-  const wledClose = $("wled-close");
-  const wledPower = $("wled-power");
-  const wledToast = $("wled-toast");
-
-  // wledStatus shape: {enabled, configured, devices: [{host, name, pixel_count}]}
-  // wledDiscovered shape: [{ip, name, port, pixel_count}, ...]
-  let wledStatus = null;
-  let wledDiscovered = [];
-  let wledLastStatusFetch = -Infinity;
-  let wledLastDevicesFetch = -Infinity;
-  let wledToastTimer = null;
-  let wledStatusError = "";
-  let wledDiscoveryError = "";
-  let wledRestoreFocus = null;
-  let wledRefreshTimer = null;
-  let wledMutationQueue = Promise.resolve();
-  let wledStatusEpoch = 0;
-
-  const WLED_STATUS_INTERVAL = 15000;
   const WLED_DEVICES_INTERVAL = 30000;
+  let wledRefreshTimer = null;
+  let lightPromptTimer = null;
+  let suggestedLights = [];
+  let dismissedLights = new Set();
+  try {
+    dismissedLights = new Set(JSON.parse(sessionStorage.getItem("dismissedLights") || "[]"));
+  } catch (error) { /* storage is optional */ }
 
-  function showWledToast(message) {
-    wledToast.textContent = message;
-    wledToast.classList.add("visible");
-    if (wledToastTimer) clearTimeout(wledToastTimer);
-    wledToastTimer = setTimeout(() => {
-      wledToast.classList.remove("visible");
-    }, Math.max(3000, String(message).length * 65)); // long enough to read
+  function dismissLightPrompt() {
+    suggestedLights.forEach(host => dismissedLights.add(host));
+    try { sessionStorage.setItem("dismissedLights", JSON.stringify([...dismissedLights])); }
+    catch (error) { /* keep the in-memory dismissal */ }
+    updateWledChipVisibility();
   }
-
-  function isIdleForSetup() {
-    // Only show setup UI in idle state. now-playing takes precedence whenever a track is active.
-    return !state.trackId;
-  }
-
-  function configuredHosts() {
-    if (!wledStatus || !Array.isArray(wledStatus.devices)) return new Set();
-    return new Set(wledStatus.devices.map(d => d.host));
-  }
-
-  function hasUnaddedDiscoveredDevice() {
-    if (!wledDiscovered.length) return false;
-    const configured = configuredHosts();
-    return wledDiscovered.some(d => !configured.has(d.ip));
-  }
-
-  function chipMessage() {
-    const configured = configuredHosts();
-    const unadded = wledDiscovered.filter(d => !configured.has(d.ip));
-    if (configured.size === 0) {
-      return unadded.length === 1
-        ? "WLED device found — tap to set up"
-        : `${unadded.length} WLED devices found — tap to set up`;
-    }
-    return unadded.length === 1
-      ? "New WLED device found — tap to manage"
-      : `${unadded.length} new WLED devices — tap to manage`;
-  }
+  wledChip.addEventListener("click", dismissLightPrompt);
+  $("light-dismiss").addEventListener("click", dismissLightPrompt);
 
   function updateWledChipVisibility() {
-    const show = !screenDimmed && isIdleForSetup() && hasUnaddedDiscoveredDevice() && !wledModal.classList.contains("open");
-    if (show) wledChipLabel.textContent = chipMessage();
-    wledChip.classList.toggle("visible", show);
-    wledChip.setAttribute("aria-hidden", show ? "false" : "true");
-    wledChip.tabIndex = show ? 0 : -1;
-  }
-
-  async function fetchWledStatus() {
-    const epoch = ++wledStatusEpoch;
-    try {
-      const r = await fetch("/api/wled/status");
-      if (epoch !== wledStatusEpoch) return;
-      if (!r.ok) {
-        wledStatusError = r.status === 401 || r.status === 403
-          ? "Owner authorisation is required to manage WLED."
-          : "WLED status is unavailable.";
-        return;
-      }
-      const status = await r.json();
-      if (epoch !== wledStatusEpoch) return;
-      wledStatus = status;
-      wledStatusError = "";
-      renderWledPower();
-    } catch (e) {
-      if (epoch === wledStatusEpoch) wledStatusError = "WLED status is unavailable while offline.";
+    const count = suggestedLights.filter(host => !dismissedLights.has(host)).length;
+    const show = count && !state.trackId && !screenDimmed && !utilityPanelOpen &&
+      !crateProfileNeedsLink() && !connectionStatus.textContent;
+    lightPrompt.hidden = !show;
+    if (!show) {
+      clearTimeout(lightPromptTimer);
+      lightPromptTimer = null;
+      return;
     }
-  }
-
-  async function fetchWledDiscovered() {
-    try {
-      // Once lights are set up, only an open panel is worth a network sweep.
-      const r = await fetch("/api/wled/discovered" +
-        (wledModal.classList.contains("open") ? "" : "?routine=1"));
-      if (!r.ok) {
-        wledDiscoveryError = r.status === 401 || r.status === 403
-          ? "Owner authorisation is required to discover WLED devices."
-          : "WLED discovery is unavailable.";
-        return;
-      }
-      const data = await r.json();
-      wledDiscovered = Array.isArray(data.devices) ? data.devices : [];
-      wledDiscoveryError = "";
-    } catch (e) { wledDiscoveryError = "WLED discovery is unavailable while offline."; }
+    wledChip.querySelector("span").textContent = count === 1 ? "Set up new light" : "Set up new lights";
+    if (!lightPromptTimer) lightPromptTimer = setTimeout(dismissLightPrompt, 20000);
   }
 
   async function refreshWled() {
-    const now = performance.now();
-    if (!isIdleForSetup() && !wledModal.classList.contains("open")) {
-      wledDiscovered = [];
-      updateWledChipVisibility();
-      return;
-    }
-    const tasks = [];
-    if (now - wledLastStatusFetch > WLED_STATUS_INTERVAL || wledStatus === null) {
-      wledLastStatusFetch = now;
-      tasks.push(fetchWledStatus());
-    }
-    if (now - wledLastDevicesFetch > WLED_DEVICES_INTERVAL) {
-      wledLastDevicesFetch = now;
-      tasks.push(fetchWledDiscovered());
-    }
-    if (tasks.length) await Promise.all(tasks);
+    try {
+      const [status, found] = await Promise.all([
+        fetch("/api/wled/status"), fetch("/api/wled/discovered?routine=1")
+      ]);
+      if (!status.ok || !found.ok) throw new Error("Light discovery unavailable");
+      const configured = new Set((await status.json()).devices.map(device => device.host));
+      suggestedLights = (await found.json()).devices.map(device => device.ip)
+        .filter(host => host && !configured.has(host));
+    } catch (error) { suggestedLights = []; }
     updateWledChipVisibility();
   }
 
@@ -6112,189 +5763,17 @@
     if (screenDimmed) return;
     wledRefreshTimer = setTimeout(async () => {
       wledRefreshTimer = null;
-      if (isIdleForSetup() || wledModal.classList.contains("open")) await refreshWled();
-      if (wledModal.classList.contains("open")) refreshWledList();
-      scheduleWledRefresh(wledModal.classList.contains("open") ? 5000 : 10000);
+      if (!state.trackId && !utilityPanelOpen && !document.hidden) await refreshWled();
+      scheduleWledRefresh(WLED_DEVICES_INTERVAL);
     }, Math.max(0, delay));
-  }
-
-  function wledIsPaused() {
-    return !!wledStatus && !wledStatus.enabled && configuredHosts().size > 0;
-  }
-
-  function renderWledPower() {
-    const paused = wledIsPaused();
-    wledPower.textContent = paused ? "Enable WLED" : "Disable WLED";
-    wledPower.classList.toggle("danger", !paused);
-  }
-
-  // Edits replace the whole list on the server, so never build one from
-  // missing or stale state: that would erase lights saved elsewhere.
-  async function freshWledDevices() {
-    await fetchWledStatus();
-    if (wledStatusError || !wledStatus || !Array.isArray(wledStatus.devices)) {
-      showWledToast(wledStatusError || "WLED status is unavailable.");
-      return null;
-    }
-    return wledStatus.devices.slice();
-  }
-
-  // Redraw the open panel when something changed, keeping keyboard focus.
-  let wledListKey = "";
-  function refreshWledList() {
-    const key = JSON.stringify([wledDiscovered, wledStatus && wledStatus.devices, wledStatusError, wledDiscoveryError]);
-    if (key === wledListKey) return;
-    wledListKey = key;
-    const focused = [...wledList.querySelectorAll("button")].indexOf(document.activeElement);
-    renderWledList();
-    if (focused >= 0) (wledList.querySelectorAll("button")[focused] || wledPower).focus({ preventScroll: true });
-  }
-
-  function renderWledList() {
-    wledList.innerHTML = "";
-
-    const loadError = wledStatusError || wledDiscoveryError;
-    if (loadError) {
-      const error = document.createElement("li");
-      error.className = "empty";
-      error.setAttribute("role", "status");
-      error.textContent = loadError;
-      wledList.appendChild(error);
-      if (wledStatusError) return;
-    }
-
-    // Build the union of discovered + configured devices so the user can
-    // remove a configured device that's currently offline / not visible.
-    const seen = new Set();
-    const rows = [];
-    for (const d of wledDiscovered) {
-      seen.add(d.ip);
-      rows.push({ host: d.ip, name: d.name || d.ip, pixel_count: d.pixel_count, visible: true });
-    }
-    if (wledStatus && Array.isArray(wledStatus.devices)) {
-      for (const d of wledStatus.devices) {
-        if (seen.has(d.host)) continue;
-        rows.push({ host: d.host, name: d.name || d.host, pixel_count: d.pixel_count, visible: false });
-      }
-    }
-
-    if (!rows.length) {
-      const empty = document.createElement("li");
-      empty.className = "empty";
-      empty.textContent = "No WLED devices visible on the network.";
-      wledList.appendChild(empty);
-      return;
-    }
-
-    const configured = configuredHosts();
-    for (const row of rows) {
-      const isAdded = configured.has(row.host);
-      const li = document.createElement("li");
-      if (isAdded) li.classList.add("added");
-      const button = document.createElement("button");
-      button.type = "button";
-      button.setAttribute("aria-label", `${isAdded ? "Remove" : "Add"} ${row.name}`);
-
-      const meta = document.createElement("div");
-      meta.className = "meta";
-      const name = document.createElement("div");
-      name.className = "name";
-      name.textContent = row.name + (row.visible ? "" : " · offline");
-      const ip = document.createElement("div");
-      ip.className = "ip";
-      ip.textContent = row.host + (row.pixel_count ? ` · ${row.pixel_count} px` : "");
-      meta.appendChild(name);
-      meta.appendChild(ip);
-
-      const action = document.createElement("span");
-      action.className = "action";
-      action.textContent = isAdded ? "Remove" : "Add";
-
-      button.appendChild(meta);
-      button.appendChild(action);
-      button.addEventListener("click", () => toggleWledDevice(row, !isAdded));
-      li.appendChild(button);
-      wledList.appendChild(li);
-    }
-  }
-
-  async function pushWledDevices(devices, enabled) {
-    const body = { devices };
-    if (typeof enabled === "boolean") body.enabled = enabled;
-    try {
-      const r = await fetch("/api/wled/devices", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!r.ok) {
-        showWledToast(r.status === 401 || r.status === 403
-          ? "Owner authorisation is required"
-          : "Failed to save WLED devices");
-        return false;
-      }
-      await fetchWledStatus();
-      renderWledList();
-      updateWledChipVisibility();
-      return true;
-    } catch (e) {
-      showWledToast("Failed to save WLED devices");
-      return false;
-    }
-  }
-
-  function serialiseWledMutation(operation) {
-    const queued = wledMutationQueue.then(operation, operation);
-    // Keep the queue usable after a failed mutation; callers still receive the
-    // real operation result through `queued`.
-    wledMutationQueue = queued.catch(() => false);
-    return queued;
-  }
-
-  function toggleWledDevice(row, add) {
-    return serialiseWledMutation(async () => {
-      // Compute from the latest server-confirmed state at execution time, not
-      // click time, so rapid edits to different devices cannot overwrite one another.
-      const current = await freshWledDevices();
-      if (!current) return false;
-      let next;
-      if (add) {
-        next = current.filter(d => d.host !== row.host);
-        next.push({ host: row.host, name: row.name, pixel_count: row.pixel_count || 46 });
-      } else {
-        next = current.filter(d => d.host !== row.host);
-      }
-      // Editing the list must not switch paused lights back on; only the very
-      // first light turns syncing on by itself.
-      const enabled = next.length > 0 && (current.length === 0 || !!wledStatus.enabled);
-      const ok = await pushWledDevices(next, enabled);
-      if (ok) showWledToast(add ? `Added ${row.name}` : `Removed ${row.name}`);
-      return ok;
-    });
-  }
-
-  function toggleWledPower() {
-    // Decide from what the button said when tapped, not from later state.
-    const enable = wledIsPaused();
-    return serialiseWledMutation(async () => {
-      const devices = await freshWledDevices();
-      if (!devices) return false;
-      const ok = await pushWledDevices(devices, enable && devices.length > 0);
-      if (ok) {
-        showWledToast(enable ? "WLED enabled" : "WLED disabled — your lights are saved");
-        closeWledModal();
-      }
-      return ok;
-    });
   }
 
   const modalInertRecords = new Map();
   const sharedPlayerBackgroundLayers = [
     platter, $("static-layer"), shelf, volumeHud, brightnessHud,
-    gestureChip, connectionStatus, wledChip, diagnosticsEl, $("display-nav"),
+    gestureChip, connectionStatus, lightPrompt, diagnosticsEl, $("display-nav"),
   ];
   const tracklistBackgroundLayers = sharedPlayerBackgroundLayers;
-  const wledBackgroundLayers = [...sharedPlayerBackgroundLayers, tlEl];
 
   function setModalLayersInert(owner, layers, inert) {
     for (const layer of layers) {
@@ -6317,69 +5796,6 @@
     }
   }
 
-  function openWledModal() {
-    noteActivity();
-    setScreenDimmed(false);
-    abortAllInput();
-    if (state.tracklisting) closeTracklist();
-    wledRestoreFocus = document.activeElement;
-    renderWledList();
-    wledModal.classList.add("open");
-    syncIdleBackdrop();
-    wledModal.setAttribute("aria-hidden", "false");
-    viewport.classList.add("modal-open");
-    setModalLayersInert("wled", wledBackgroundLayers, true);
-    wledChip.classList.remove("visible");
-    wledChip.setAttribute("aria-hidden", "true");
-    wledModal.querySelector(".panel").focus({ preventScroll: true });
-    wledLastStatusFetch = -Infinity;
-    wledLastDevicesFetch = -Infinity;
-    refreshWled().then(() => { if (wledModal.classList.contains("open")) renderWledList(); });
-  }
-
-  function closeWledModal() {
-    wledModal.classList.remove("open");
-    wledModal.setAttribute("aria-hidden", "true");
-    viewport.classList.remove("modal-open");
-    setModalLayersInert("wled", wledBackgroundLayers, false);
-    noteActivity();
-    updateWledChipVisibility();
-    const focusTarget = wledRestoreFocus && wledRestoreFocus.offsetParent !== null
-      ? wledRestoreFocus
-      : (!pauseBtn.disabled ? pauseBtn : null);
-    if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus({ preventScroll: true });
-    wledRestoreFocus = null;
-  }
-
-  wledChip.addEventListener("click", openWledModal);
-  wledClose.addEventListener("click", closeWledModal);
-  wledPower.addEventListener("click", toggleWledPower);
-  wledModal.addEventListener("click", e => {
-    // Click outside the panel = dismiss
-    if (e.target === wledModal) closeWledModal();
-  });
-  wledModal.addEventListener("pointerdown", e => e.stopPropagation());
-  wledModal.addEventListener("keydown", e => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      closeWledModal();
-      return;
-    }
-    if (e.key !== "Tab") return;
-    const focusable = [...wledModal.querySelectorAll("button:not([disabled]), [tabindex='0']")]
-      .filter(el => !el.hidden && el.offsetParent !== null);
-    if (!focusable.length) return;
-    const first = focusable[0], last = focusable[focusable.length - 1];
-    const panel = wledModal.querySelector(".panel");
-    if (document.activeElement === panel) {
-      e.preventDefault();
-      (e.shiftKey ? last : first).focus();
-      return;
-    }
-    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-  });
-
   document.addEventListener("keydown", e => {
     if (e.target && e.target.closest("input, textarea, select, [contenteditable='true']")) return;
     if (utilityPanelOpen) return;
@@ -6388,7 +5804,13 @@
       return;
     }
     noteActivity();
-    if (wledModal.classList.contains("open") || state.tracklisting) return;
+    if (state.tracklisting) return;
+    if (e.key === "Escape" && !crateMore.hidden) {
+      e.preventDefault();
+      setCrateMenu(false);
+      $("crate-more-toggle").focus();
+      return;
+    }
     if (e.key === "Escape" && state.browsing) {
       e.preventDefault();
       exitBrowse();
@@ -6411,7 +5833,7 @@
   function prepareExplorerPlayback() {
     if (state.browsing) exitBrowse();
     if (state.tracklisting) closeTracklist();
-    shelfLaunchedAt = performance.now();
+    cancelShelfLaunch();
     shelf.classList.remove("visible");
     // This arrival replaces the skip flip. A receiver poll must not launch a
     // second animation while the sleeve is moving onto the platter.
@@ -6502,7 +5924,8 @@
 
   // ── Init ──
   explorerUi = createDisplayExplorer({
-    getState: () => ({ ...state, position: currentProgressMs() }),
+    getState: playbackSnapshot,
+    confirmPlayback,
     getProfile: () => ({ state: crateProfileState, epoch: crateProfileEpoch, revision: crateProfileRevision, seen: crateProfileSeen }),
     acceptProfile: acceptExplorerProfile,
     activity: noteActivity,
@@ -6512,13 +5935,16 @@
       abortAllInput();
       if (state.tracklisting) closeTracklist();
       if (state.browsing) exitBrowse();
-      if (wledModal.classList.contains("open")) closeWledModal();
+      cancelShelfLaunch();
+      setCrateMenu(false);
+      clearPlayerNotice();
     },
     setModal: (open, activeModal) => {
       utilityPanelOpen = open;
+      updateWledChipVisibility();
       syncIdleBackdrop();
       viewport.classList.toggle("utility-open", open);
-      setModalLayersInert("utility", [...sharedPlayerBackgroundLayers, tlEl, wledModal], open);
+      setModalLayersInert("utility", [...sharedPlayerBackgroundLayers, tlEl], open);
       $("explore-modal").inert = open && activeModal !== $("explore-modal");
       $("controls-modal").inert = open && activeModal !== $("controls-modal");
       noteActivity();
@@ -6527,10 +5953,11 @@
     setVolume,
     setBrightness,
     seek: commitSeek,
-    openTracks: openTracklist,
+    openTracks: () => { exitBrowse(); openTracklist(); },
     onPlayed: transitionExplorerPlayback,
   });
-  if (new URLSearchParams(location.search).get("view") === "records") explorerUi.openRecords();
+  if (FLAGS.get("view") === "records") explorerUi.openRecords();
+  if (FLAGS.get("view") === "controls") explorerUi.openControls();
   if (FLAG_BOOT && !REDUCED_MOTION) {
     // Boot moment: grooves sweep in from the label outward over ~1.2s.
     const bootT0 = performance.now();

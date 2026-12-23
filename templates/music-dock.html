@@ -1,0 +1,10 @@
+<nav {% if dock == 'player' %}id="display-nav" {% endif %}class="music-dock" aria-label="Music">
+  {% for destination, title in [('library','Library'), ('tracks','Tracks'), ('controls','Controls')] %}
+    <button type="button" data-music="{{ destination }}"
+            {% if dock == 'player' %}id="open-{{ 'records' if destination == 'library' else destination }}"{% endif %}
+            {% if dock == destination %}aria-current="page"{% endif %}>
+      <svg class="panel-icon" aria-hidden="true"><use href="/static/panel-icons.svg#{{ destination }}"/></svg>
+      {{ title }}
+    </button>
+  {% endfor %}
+</nav>

@@ -1,8 +1,16 @@
-# Vinyls collection
+# Vinyl collection
 
-Open **Explore music → Vinyls** to browse your physical records. Use **+ Add**
+Open **Library → Vinyl** to browse your physical records. Use **+ Add**
 and the on-screen keyboard to find a Spotify edition and save it to this Pi.
-Album details also provide **+ Vinyls**, **Play album** and **Queue album**.
+For a record already in the library, open its **…** menu to see edition
+information and add it directly. The album screen keeps **Play album** and
+**Add to queue** within reach even when there are long pressing notes.
+
+To remove an album, open **… → Remove from Vinyl** and confirm. This edits
+the shared inventory for everyone using the display. It leaves Spotify alone.
+**Undo** is offered for 12 seconds on the library screen and restores the
+original entry, position and private notes. Undo belongs to the same listener
+session and expires on a server restart. Both edits require owner access.
 
 The personal catalogue is stored in `data/vinyls.json` by default and is ignored
 by Git. For a new installation, copy `data/vinyls.example.json` to that path, or

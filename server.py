@@ -299,6 +299,9 @@ _lyrics_inflight = set()
 _weather_lock = threading.Lock()
 _weather_state = {"key": None, "fetched_at": 0.0, "failed_at": 0.0, "fetching": False, "payload": None}
 _pairing_tokens = BoundedTTLCache(32, 10 * 60)
+# Receipts never contain the bearer URL. A different listener changing the
+# epoch while a QR code is visible must not look like a successful sign-in.
+_pairing_receipts = BoundedTTLCache(16, 10 * 60)
 _kiosk_pairing = {
     "url": None,
     "digest": None,
@@ -2545,6 +2548,22 @@ def _spotify_current_user(access_token):
     }
 
 
+def _check_guest_link(existing):
+    if existing and existing.get("kind") == "household":
+        raise ReceiverIdentityError(
+            "This library is already linked. Ask your guest to play on Pi Display from their own Spotify account first.",
+            code="household_linked",
+        )
+
+
+def _publish_profile(store, profile, receiver_alias):
+    # Enforce against the latest store inside the write transaction as well as
+    # when creating a link. A previously issued code can still be in flight.
+    if profile["kind"] == "guest":
+        _check_guest_link(store["profiles"].get(profile["account_id"]))
+    return upsert_profile(store, profile, receiver_alias)
+
+
 def _persist_profile_grant(
     profile, receiver_alias=None, clear_legacy=False, expected_legacy_token=None
 ):
@@ -2560,7 +2579,7 @@ def _persist_profile_grant(
             if _grant_is_expired(existing):
                 store = remove_profile(store, account_id)
                 pruned_account_ids.append(account_id)
-        latest["spotify_profiles"] = upsert_profile(store, profile, receiver_alias)
+        latest["spotify_profiles"] = _publish_profile(store, profile, receiver_alias)
         if clear_legacy:
             current_legacy = latest.get("refresh_token")
             if expected_legacy_token is not None and not (
@@ -2605,7 +2624,7 @@ def _persist_bound_profile_grant(
                 if _grant_is_expired(existing):
                     store = remove_profile(store, account_id)
                     pruned_account_ids.append(account_id)
-            latest["spotify_profiles"] = upsert_profile(store, profile, receiver_alias)
+            latest["spotify_profiles"] = _publish_profile(store, profile, receiver_alias)
             if clear_legacy:
                 current_legacy = latest.get("refresh_token")
                 if expected_legacy_token is not None and not (
@@ -3479,6 +3498,7 @@ def oauth_initiation_required(fn):
                     )
                 g.oauth_pairing_authorized = True
                 g.oauth_profile_kind = profile_kind
+                g.oauth_pairing_id = pairing.get("pairing_id")
                 # Flask's signed cookie is readable by the browser. Keep raw
                 # receiver/account identifiers server-side; only this opaque
                 # random epoch crosses the cookie boundary.
@@ -3490,7 +3510,7 @@ def oauth_initiation_required(fn):
     return wrapped
 
 
-def _new_pairing_url(reuse=False, expected_epoch=None, profile_kind="household"):
+def _new_pairing_url(reuse=False, expected_epoch=None, profile_kind="household", pairing_id=None):
     with _pairing_lock:
         public_base = get_oauth_public_base_url()
         if profile_kind not in ("household", "guest"):
@@ -3521,6 +3541,8 @@ def _new_pairing_url(reuse=False, expected_epoch=None, profile_kind="household")
             # policy. Kiosk polling may rotate the one-use URL, but it retains
             # the selected policy for this receiver epoch.
             profile_kind = _kiosk_pairing["profile_kind"]
+        if profile_kind == "guest":
+            _check_guest_link(profile_for_alias(_profile_store(load_config()), context["receiver_alias"]))
         if (
             reuse
             and _kiosk_pairing["url"]
@@ -3542,6 +3564,7 @@ def _new_pairing_url(reuse=False, expected_epoch=None, profile_kind="household")
         _pairing_tokens.set(digest, {
             "profile_epoch": context["profile_epoch"],
             "profile_kind": profile_kind,
+            "pairing_id": pairing_id,
         }, ttl=10 * 60)
         url = f"{public_base}/pair/{token}"
         _kiosk_pairing.update({
@@ -3664,9 +3687,14 @@ def secure_request_boundary():
 # error's code/reason. Fixed text only: nothing from the request is echoed.
 _PHONE_MESSAGES = {
     "link_used": (
-        "This link has already been used",
+        "This link has expired or already been used",
         "Pairing links work once and last ten minutes. Use the new link on the display, "
         "or ask the owner to make one.",
+    ),
+    "household_linked": (
+        "This library is already linked",
+        "Your household library is unchanged. To invite a guest, have them play on Pi Display "
+        "from their own Spotify account first.",
     ),
     "access_denied": (
         "Nothing was linked",
@@ -3911,6 +3939,7 @@ def login():
         "created_at": time.time(),
         "paired": paired,
         "profile_kind": profile_kind,
+        "pairing_id": getattr(g, "oauth_pairing_id", None),
         # Kept for safe deserialisation by an in-flight browser during a
         # rolling upgrade. New household pairings deliberately set False.
         "guest": profile_kind == "guest",
@@ -4068,7 +4097,7 @@ def callback():
                 code = "alias_collision" if isinstance(error, AliasCollisionError) else "profile_limit"
                 return jsonify({"error": str(error), "code": code}), 409
             if guest:
-                _forget_spins(identity["account_id"])  # a former household member
+                _forget_spins(identity["account_id"])
             _clear_user_caches(identity["account_id"])
             expiry = time.time() + _token_lifetime(data.get("expires_in"))
             grant_id = hashlib.sha256(refresh_token.encode()).hexdigest()
@@ -4095,6 +4124,8 @@ def callback():
             elif current["active"] and current["alias"] == receiver_alias:
                 _bump_receiver_epoch(current["epoch"])
 
+        if committed_epoch and flow.get("pairing_id"):
+            _pairing_receipts.set(committed_epoch, flow["pairing_id"])
         return redirect("/connect?auth=ok" + ("&kind=guest" if guest else ""))
     except (requests.RequestException, KeyError, ValueError) as e:
         print(f"OAuth callback failed: {e}")
@@ -4138,8 +4169,9 @@ def create_pairing_link():
     profile_kind = data.get("profile_kind", "household") if data else "household"
     if profile_kind not in ("household", "guest"):
         return jsonify({"error": "profile_kind must be household or guest"}), 400
+    pairing_id = secrets.token_urlsafe(16)
     join_url = _new_pairing_url(
-        expected_epoch=expected_epoch, profile_kind=profile_kind
+        expected_epoch=expected_epoch, profile_kind=profile_kind, pairing_id=pairing_id
     )
     context = _receiver_context()
     if context["profile_epoch"] != initial["profile_epoch"]:
@@ -4159,6 +4191,7 @@ def create_pairing_link():
         )
     return jsonify({
         "join_url": join_url,
+        "pairing_id": pairing_id,
         "expires_in": 10 * 60,
         "profile_epoch": context["profile_epoch"],
         "profile_kind": profile_kind,
@@ -4257,6 +4290,8 @@ def owner_overview():
     return jsonify({
         "owner": True,
         "local_kiosk": _backlight_request_is_trusted_local(),
+        "last_linked_pairing_id": _pairing_receipts.get(context["profile_epoch"]) if connected else None,
+        "guest_session_hours": _guest_session_hours(config),
         "remote_owner_configured": bool(_owner_token()),
         **_public_profile_context(context, include_name=True),
         "account": {
@@ -5804,6 +5839,16 @@ def _validate_wled_device(entry):
     }
 
 
+def _lighting_revision(wled):
+    """Revision of the editable list and switch, independent of OAuth changes."""
+    payload = [bool(wled.get("enabled")), _wled_config_devices(wled)]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+class _LightingConflict(Exception):
+    pass
+
+
 @app.route("/api/wled/status")
 @owner_required
 def wled_status():
@@ -5812,9 +5857,13 @@ def wled_status():
     wled = config.get("wled") or {}
     devices = _wled_config_devices(wled)
     return jsonify({
-        "enabled": bool(wled.get("enabled", False)),
+        "enabled": bool(devices and wled.get("enabled")),
         "devices": devices,
         "configured": bool(devices),
+        "revision": _lighting_revision(wled),
+        "hue_follow": _read_wled_runtime_status().get("hue_follow", {
+            "enabled": False, "host": "", "active": False,
+        }),
     })
 
 
@@ -5825,8 +5874,8 @@ def wled_devices_update():
 
     Body: {"devices": [{"host": "...", "name": "...", "pixel_count": 46}], "enabled": bool}
     Sending {"devices": []} clears the list (and effectively releases WLED on
-    the next wled_sync tick); `enabled` is optional and defaults to True when
-    devices is non-empty.
+    the next wled_sync tick). A revision from GET status protects drafts
+    against another editor. Legacy clients without a revision still get 204.
     """
     data = _request_json_object()
     if data is None:
@@ -5843,19 +5892,31 @@ def wled_devices_update():
         return jsonify({"error": str(e)}), 400
     if "enabled" in data and not isinstance(data["enabled"], bool):
         return jsonify({"error": "enabled must be true or false"}), 400
+    if len({d["host"].lower() for d in devices}) != len(devices):
+        return jsonify({"error": "Each light needs its own IP address or hostname."}), 400
+    if "revision" in data and not isinstance(data["revision"], str):
+        return jsonify({"error": "Missing lighting revision. Reload the saved lights."}), 400
 
     def store(latest):
         wled = latest.get("wled") if isinstance(latest.get("wled"), dict) else {}
+        if "revision" in data and data["revision"] != _lighting_revision(wled):
+            raise _LightingConflict
         wled["devices"] = devices
         for legacy_key in ("host", "name", "pixel_count"):
             wled.pop(legacy_key, None)
-        if "enabled" in data:
-            wled["enabled"] = data["enabled"]
-        elif devices and not wled.get("enabled"):
-            wled["enabled"] = True
+        wled["enabled"] = bool(devices) and data.get("enabled", True)
         latest["wled"] = wled
+        return _lighting_revision(wled)
 
-    update_config(store)
+    try:
+        revision = update_config(store)
+    except _LightingConflict:
+        return jsonify({
+            "code": "lighting_changed",
+            "error": "Lights changed on another screen. Review the saved lights before trying again.",
+        }), 409
+    if "revision" in data:
+        return jsonify({"revision": revision})
     return "", 204
 
 
@@ -5915,7 +5976,7 @@ def _read_wled_runtime_status():
     except (TypeError, ValueError):
         return {"ok": False, "reason": "missing_timestamp"}
     age = time.time() - updated
-    if age < -60:
+    if not math.isfinite(age) or age < -60:
         return {"ok": False, "reason": "future_timestamp"}
 
     playback = data.get("playback") if isinstance(data.get("playback"), dict) else {}
@@ -5930,6 +5991,15 @@ def _read_wled_runtime_status():
     }
     hosts = data.get("hosts_seen") if isinstance(data.get("hosts_seen"), list) else []
     stale = age > 30
+    # Only the lighting process knows its environment-supplied Hue mapping.
+    # Retain that attribution while stale, but never claim live output.
+    hue = data.get("hue_follow")
+    hue_host = ""
+    if isinstance(hue, dict):
+        try:
+            hue_host = _validate_wled_host(hue.get("device"))
+        except ValueError:
+            pass
     return {
         "ok": not stale,
         "stale": stale,
@@ -5942,6 +6012,13 @@ def _read_wled_runtime_status():
         "udp_datagrams_queued": safe_int(data.get("udp_datagrams_queued")),
         "udp_local_send_errors": safe_int(data.get("udp_local_send_errors")),
         "hosts_seen": [str(host)[:MAX_WLED_HOST_LENGTH] for host in hosts[:MAX_WLED_DEVICES]],
+        "hue_follow": {
+            "enabled": bool(hue_host),
+            "host": hue_host,
+            "light_id": safe_int(hue.get("light_id"), 65535) if hue_host else 0,
+            "stale": stale,
+            "active": bool(hue_host and not stale and hue.get("active") is True),
+        },
         "playback": safe_playback,
     }
 

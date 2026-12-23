@@ -1,39 +1,32 @@
-/* Owner controls. Credentials and pairing links stay in this page's memory. */
+/* Owner-only data and one-use links stay in memory. */
 (() => {
   "use strict";
   const $ = id => document.getElementById(id);
-  let overview = null;
-  let diagnosticState = null;
-  let lightingSaved = null;
-  let lightingDraft = [];
-  let lightingDirty = false;
-  let lightingBusy = false;
-  let discoveryDevices = [];
-  let discoveryTimer = null;
-  let refreshTimer = null;
-  let refreshing = false;
-  let authorised = false;
-  let pairingExpires = 0;
-  let pairingBusy = false;
-  let pairingProfileEpoch = null;
-  let disconnectAccountId = null;
-  let pairingTimer = null;
-  let toastTimer = null;
-  let deviceSequence = 0;
-  let editingInput = null;
-  let touchKeyboard = null;
-  let restoringInputFocus = false;
-  let keyboardBackgroundState = [];
-
+  // Keep Close reachable on the round screen even while the first owner
+  // request is pending or unavailable. This only affects layout.
+  if (["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) document.body.classList.add("kiosk");
+  const tabs = [...document.querySelectorAll(".section-nav button")];
+  const sections = tabs.map(button => button.getAttribute("aria-controls"));
+  const params = new URLSearchParams(location.search);
+  const from = params.get("from");
+  const returnPath = from === "controls" ? "/?view=controls" : from === "library" ? "/?view=records" : "/";
+  const initial = location.hash.slice(1) || params.get("section");
+  let section = sections.includes(initial) ? initial : "library";
+  let page = section;
+  let previousFocus = null;
+  let overview = null, authorised = false, refreshing = false, refreshTimer;
+  let diagnosticState = null, lastHealthCheck = "";
+  let pairing = null, pairingBusy = false, pairingTimer;
+  let selectedPerson = null;
+  let lightingSaved = null, lightingDirty = false, lightingBusy = false, lightingConflict = false;
+  let lightingLoadSequence = 0, discoveryTimer, discoverySequence = 0;
+  let deviceSequence = 0, lightScroll = 0;
+  let editingInput = null, touchKeyboard = null;
+  let pendingNavigation = null;
   function text(element, value) { element.textContent = value; }
   function message(id, value) {
     text($(id), value || "");
     $(id).hidden = !value;
-  }
-  function toast(value) {
-    clearTimeout(toastTimer);
-    message("toast", value);
-    toastTimer = setTimeout(() => { $("toast").hidden = true; }, 4500);
   }
   function errorMessage(error) {
     return error && error.message ? error.message : "The display could not be reached. Please try again.";
@@ -85,6 +78,7 @@
     const hours = Math.floor(minutes / 60);
     return hours < 24 ? `${hours} hr ${minutes % 60} min` : `${Math.floor(hours / 24)} days ${hours % 24} hr`;
   }
+
   function setLogin(required) {
     authorised = !required;
     $("loading").hidden = true;
@@ -92,11 +86,16 @@
     $("owner-content").hidden = required;
     if (required) {
       clearTimeout(refreshTimer);
-      clearTimeout(discoveryTimer);
+      cancelDiscovery();
       clearPairing();
-      disconnectAccountId = null;
-      $("disconnect-confirm").hidden = true;
-      closeInputEditor(false);
+      selectedPerson = null;
+      $("leave-dialog").close();
+      closeInputEditor();
+      $("linked-people").replaceChildren();
+      delete $("linked-people").dataset.rendered;
+      message("account-result", "");
+      page = section;
+      updateHeader();
     }
   }
   function handleAuth(error) {
@@ -105,43 +104,192 @@
     message("login-error", "Unlock owner settings to continue.");
     return true;
   }
+  function updateHeader() {
+    const nested = authorised && page !== section;
+    const titles = {
+      "guest-guide": "Guest access", "pairing-panel": pairing?.profile_kind === "guest" ? "Guest access" : "Link library",
+      person: "Library", shortcuts: "Touch shortcuts", add: "Add a light", edit: "Light",
+    };
+    text($("page-title"), nested ? titles[page] : "Settings");
+    $("owner-back").hidden = !nested && returnPath === "/";
+    $("owner-back").setAttribute("aria-label", nested ? "Back" : from === "library" ? "Back to Library" : "Back to Controls");
+    document.querySelector(".section-nav").hidden = nested;
+    for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.getAttribute("aria-controls") === section));
+  }
+  function show(next, focus = true) {
+    const wasNested = page !== section;
+    if (page === "pairing-panel" && next !== page) clearPairing();
+    if (page === "add" && next !== page) cancelDiscovery();
+    if (page === "person" && next !== page) selectedPerson = null;
+    if (sections.includes(next)) section = next;
+    else if (!wasNested) previousFocus = document.activeElement;
+    if (page === "lighting" && (next === "edit" || next === "add")) lightScroll = $("lighting-scroll").scrollTop;
+    page = next;
+    const shown = page === "edit" || page === "add" ? "lighting" : page;
+    for (const panel of document.querySelectorAll("[data-page]")) panel.hidden = panel.id !== shown;
+    $("lighting-list").hidden = page !== "lighting";
+    $("lighting-devices").hidden = page !== "edit";
+    $("lighting-discovery").hidden = page !== "add";
+    if (shown === "lighting") $("lighting-scroll").scrollTop = page === "lighting" ? lightScroll : 0;
+    if (page !== section && shown !== "lighting") $(page).scrollTop = 0;
+    updateHeader();
+    if (focus && page !== section) $("page-title").focus({preventScroll:true});
+    if (wasNested && page === section && focus) {
+      const target = previousFocus?.isConnected && previousFocus.getClientRects().length ? previousFocus : $("page-title");
+      target.focus({preventScroll:true});
+    }
+  }
+  function navigate(action) {
+    if (lightingBusy) return;
+    if (!lightingDirty) return action();
+    pendingNavigation = action;
+    $("leave-save").disabled = lightingConflict;
+    $("leave-dialog").showModal();
+  }
+  function back() {
+    if (lightingBusy) return;
+    if (page === "pairing-panel" && pairing?.returnPerson) showPerson(pairing.returnPerson);
+    else if (page !== section) show(section);
+    else navigate(() => location.assign(returnPath));
+  }
+  $("owner-back").addEventListener("click", back);
+  $("owner-close").addEventListener("click", event => {
+    event.preventDefault();
+    navigate(() => location.assign("/"));
+  });
+  function selectSection(next) {
+    if (!sections.includes(next) || next === section) return;
+    navigate(() => {
+      history.replaceState(null, "", "#" + next);
+      show(next);
+      if (next === "lighting" && lightingSaved) loadLighting();
+      if (next !== "lighting") refreshOverview();
+    });
+  }
+  for (const tab of tabs) tab.addEventListener("click", () => selectSection(tab.getAttribute("aria-controls")));
+  window.addEventListener("hashchange", () => {
+    const next = location.hash.slice(1);
+    history.replaceState(null, "", "#" + section);
+    selectSection(next);
+  });
+  $("leave-cancel").addEventListener("click", () => $("leave-dialog").close());
+  $("leave-discard").addEventListener("click", async () => {
+    $("leave-dialog").close();
+    if (await discardLighting()) pendingNavigation();
+  });
+  $("leave-save").addEventListener("click", async () => {
+    $("leave-dialog").close();
+    if (await saveLighting()) pendingNavigation();
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    back();
+  });
+  $("show-shortcuts").addEventListener("click", () => show("shortcuts"));
+  $("guest-done").addEventListener("click", back);
+  $("how-to-play").href = "/connect?from=settings" + (returnPath === "/" ? "" : "&return=" + from);
 
+  function row(title, detail, onClick) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "line action";
+    const name = document.createElement("span");
+    const caption = document.createElement("small");
+    text(name, title);
+    text(caption, detail);
+    const chevron = $("account-summary").querySelector("svg").cloneNode(true);
+    chevron.removeAttribute("hidden");
+    button.append(name, caption, chevron);
+    button.addEventListener("click", onClick);
+    return button;
+  }
+  function personDetail(person) {
+    const kind = person.kind === "guest" ? "Guest" : "Household";
+    if (person.reauth_required) return kind + " · Sign in again";
+    if (person.expired) return kind + " · Expired";
+    if (person.kind === "guest" && person.expires_at) return "Guest · Ends " + dateLabel(person.expires_at);
+    return kind;
+  }
+  function showPerson(person) {
+    if (!person?.account_id) return;
+    selectedPerson = person;
+    text($("person-name"), person.display_name || "Spotify listener");
+    const renewal = person.kind !== "guest" && !person.reauth_required && dateLabel(person.reauthorize_at);
+    text($("person-detail"), personDetail(person) + (renewal ? " · Renew by " + renewal : ""));
+    $("person-actions").hidden = false;
+    $("person-reconnect").hidden = person.account_id !== overview.account?.account_id || !overview.oauth?.pairing_ready;
+    $("disconnect-confirm").hidden = true;
+    message("disconnect-error", "");
+    show("person");
+  }
   function renderAccount() {
     const account = overview.account || {};
     const oauth = overview.oauth || {};
-    const connected = !!account.connected && !account.expired && !account.reauth_required;
-    const guest = account.kind === "guest";
-    if (pairingProfileEpoch && pairingProfileEpoch !== overview.profile_epoch) clearPairing();
-    text($("account-badge"), account.reauth_required ? "Reconnect" : connected ? "Connected" : "Not connected");
-    $("account-badge").classList.toggle("muted", !connected);
-    text($("account-name"), account.display_name || (connected ? (guest ? "A guest is on the decks" : "Your household library") : "Bring your music along"));
-    text($("account-detail"), account.reauth_required ? "Reconnect this Spotify profile to browse its library" : connected ? (guest ? "Guest library · expires automatically" : "Household library · remembered on this display") : account.expired ? "This guest library has expired" : "Playlists, saved albums and new discoveries");
-    text($("account-guidance"), "The shelf follows the Spotify account playing on this display. To link another household member or a guest, first play on Pi Display from their account, then create a phone link below.");
-    const expiry = dateLabel(account.expires_at);
-    const renewal = dateLabel(account.reauthorize_at);
-    message("account-expiry", account.reauth_required ? "Spotify needs you to sign in again. Create a household or guest link to reconnect this profile." : connected && guest && expiry ? `Guest access ends ${expiry}.` : connected && renewal ? `Spotify sign-in will need renewing ${renewal}.` : "");
-    $("disconnect-show").hidden = !account.account_id;
-    text($("pairing-create"), account.reauth_required ? "Reconnect household library" : "Link household library");
-    text($("pairing-guest"), "Invite a guest");
+    const hasProfile = !!account.account_id;
+    const connected = account.connected && !account.expired && !account.reauth_required;
+    const household = hasProfile && account.kind === "household";
+    const summary = $("account-summary");
+    summary.disabled = !hasProfile;
+    summary.querySelector("svg").toggleAttribute("hidden", !hasProfile);
+    text($("account-name"), account.display_name || (hasProfile ? "Spotify listener" : "Link a library"));
+    text($("account-detail"), hasProfile ? personDetail(account) : "Play a song on Pi Display from the account you want to link.");
+    text($("account-badge"), connected ? (overview.health?.receiver?.active ? "Current listener" : "Linked") : "");
+    $("pairing-create").hidden = connected && household;
+    text($("pairing-create").querySelector("span"), account.reauth_required && household ? "Reconnect household library" : "Link household library");
     $("pairing-create").disabled = pairingBusy || !oauth.pairing_ready;
-    $("pairing-guest").disabled = pairingBusy || !oauth.pairing_ready;
-    const login = oauth.login_url ? safeWebURL(oauth.login_url) : null;
-    // Owner cookies and APIs are scoped to this origin. The display uses phone
-    // pairing; a public reverse proxy need not expose owner administration.
-    const directLogin = !!login && login.origin === location.origin && oauth.ready && !overview.local_kiosk;
+    $("pairing-guest").disabled = pairingBusy;
+    const hours = overview.guest_session_hours;
+    text($("pairing-guest").querySelector("small"), household || !oauth.pairing_ready ? "How to link" : hours ? hours + (hours === 1 ? " hour" : " hours") : "Temporary");
+    const login = safeWebURL(oauth.login_url);
+    const directLogin = login && login.origin === location.origin && oauth.ready && !overview.local_kiosk;
     $("connect-account").hidden = !directLogin || connected;
     if (directLogin) $("connect-account").href = login.href;
-    $("pairing-create").classList.toggle("button-primary", !directLogin || connected);
-    $("pairing-create").classList.toggle("button-quiet", directLogin && !connected);
-    const oauthError = oauth.reason || oauth.error;
-    message("oauth-notice", !oauth.pairing_ready ? (oauthError || "Phone pairing needs the display’s public Spotify connection address configured during setup.") : "");
-    if (oauth.pairing_ready) {
-      const count = Number(account.profile_count);
-      message("oauth-notice", `Household libraries stay linked. Guest links create expiring access.${Number.isInteger(count) && count > 0 ? ` ${count} ${count === 1 ? "profile is" : "profiles are"} remembered on this display.` : ""}`);
-    }
-    text($("access-note"), overview.local_kiosk ? "Owner access · this display" : "Owner access · this browser");
+    message("oauth-notice", !oauth.pairing_ready ? oauth.reason || oauth.error || "Phone pairing is unavailable." : "");
+    text($("guest-listener"), household ? (account.display_name || "This listener") + " has a household library here." : oauth.reason || "No guest is playing.");
     document.body.classList.toggle("kiosk", !!overview.local_kiosk);
   }
+  function renderPeople(profiles) {
+    const list = $("linked-people");
+    const others = profiles.filter(person => person.account_id && person.account_id !== overview.account?.account_id);
+    const key = JSON.stringify(others.map(p => [p.account_id, p.display_name, p.kind, p.expires_at, p.reauthorize_at, p.reauth_required]));
+    if (list.dataset.rendered === key) return;
+    list.dataset.rendered = key;
+    list.replaceChildren();
+    if (!others.length) return;
+    const title = document.createElement("h2");
+    text(title, "Also linked");
+    list.append(title);
+    for (const person of others) list.append(row(person.display_name || "Spotify listener", personDetail(person), () => showPerson(person)));
+  }
+  $("account-summary").addEventListener("click", () => showPerson(overview.account));
+  $("disconnect-show").addEventListener("click", () => {
+    if (!selectedPerson) return;
+    const name = selectedPerson.display_name || "this listener";
+    text($("disconnect-confirm-copy"), "Disconnect " + name + "? This removes their library and deletes their listening history on this display. Spotify and other listeners are unaffected.");
+    $("disconnect-confirm").hidden = false;
+    $("person-actions").hidden = true;
+    $("disconnect-cancel").focus();
+  });
+  $("disconnect-cancel").addEventListener("click", () => {
+    $("disconnect-confirm").hidden = true;
+    $("person-actions").hidden = false;
+    $("disconnect-show").focus();
+  });
+  $("disconnect-confirm-button").addEventListener("click", async () => {
+    const person = selectedPerson;
+    if (!person || !person.account_id) return;
+    const button = $("disconnect-confirm-button");
+    button.disabled = true;
+    try {
+      await post("/api/auth/disconnect", { account_id: person.account_id });
+      if (selectedPerson === person) show("library");
+      message("account-result", "Library disconnected.");
+      await refreshOverview();
+    } catch (error) {
+      if (!handleAuth(error)) message("disconnect-error", errorMessage(error));
+    } finally { button.disabled = false; }
+  });
 
   function healthRow(list, label, value, state = "") {
     const row = document.createElement("div");
@@ -154,20 +302,28 @@
     list.appendChild(row);
   }
   function renderHealth() {
-    const health = overview && overview.health || {};
+    const health = overview.health || {};
     const receiver = health.receiver || {};
     const config = health.configuration || {};
     const lighting = health.lighting || {};
+    const runtime = diagnosticState?.wled?.runtime;
+    const configured = lighting.enabled && lighting.configured_devices > 0;
+    const unknown = configured && !runtime?.ok;
+    const summary = !health.ok ? health.summary || "Device needs attention" : unknown ? "Check lighting service" :
+      diagnosticState ? "Services ready" : "Limited status";
+    $("health-summary").classList.toggle("attention", !health.ok || unknown || !diagnosticState);
+    text($("health-summary-text"), summary);
     const list = $("health-list");
     list.replaceChildren();
-    $("health-summary").classList.toggle("attention", !health.ok);
-    text($("health-summary-text"), health.summary || (health.ok ? "Ready for the next record" : "Your display needs attention"));
-    healthRow(list, "Spotify receiver", receiver.label || (receiver.available ? "Ready" : "Unavailable"), receiver.available ? "good" : "attention");
-    healthRow(list, "Configuration", config.label || (config.ok ? "Ready" : "Needs attention"), config.ok ? "good" : "attention");
-    healthRow(list, "Lights", lighting.label || (lighting.enabled ? `${lighting.configured_devices || 0} synced` : "Sync off"));
-    healthRow(list, "Running for", durationLabel(health.uptime_seconds));
+    healthRow(list, "Spotify Connect", receiver.label || "Unavailable", receiver.available ? "" : "attention");
+    const lightingLabel = !lighting.enabled ? "Off" : !configured ? "No lights added" :
+      unknown ? runtime?.stale ? "Status out of date" : "Status unavailable" : runtime.rendering ? "Following music" : "Ready";
+    healthRow(list, "Lighting service", lightingLabel, unknown ? "attention" : "");
     const details = $("health-details-list");
     details.replaceChildren();
+    healthRow(details, "Configuration", config.label || "Unknown", config.ok ? "" : "attention");
+    healthRow(details, "Running for", durationLabel(health.uptime_seconds));
+    healthRow(details, "Lights", lighting.label || "Unknown");
     if (diagnosticState) {
       const system = diagnosticState.system || {};
       const crate = diagnosticState.crate || {};
@@ -177,47 +333,75 @@
       healthRow(details, "Free storage", Number.isFinite(Number(system.disk_free_bytes)) && system.disk_free_bytes != null ? `${(Number(system.disk_free_bytes) / 1073741824).toFixed(1)} GB` : "Unavailable");
       healthRow(details, "Record shelf", crate.building ? "Refreshing" : crate.age_seconds == null ? "Waiting for first refresh" : "Ready");
       healthRow(details, "Live display updates", `${diagnosticState.events && diagnosticState.events.clients || 0} connected`);
-      if (lighting.enabled) healthRow(details, "Lighting service", runtime.ok ? (runtime.rendering ? "Following the music" : "Ready") : runtime.stale ? "Status is out of date" : "Status unavailable", runtime.ok ? "good" : "attention");
       const lyrics = diagnosticState.lyrics || {};
       healthRow(details, "Lyrics", lyrics.circuit_open ? "Waiting before retrying" : "Ready");
     } else {
       healthRow(details, "More details", "Temporarily unavailable");
     }
-    text($("health-updated"), `Updated ${new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`);
+    lastHealthCheck = new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    text($("health-updated"), "Updated " + lastHealthCheck);
   }
 
-  async function refreshOverview(initial = false) {
-    if (refreshing) return;
+  function pairingResult(pending, incoming) {
+    // A listener switch also rotates the epoch, even if the incoming listener
+    // already has a library. Only an exact receipt proves this link succeeded.
+    if (pending.pairing_id && incoming.account?.connected &&
+        pending.pairing_id === incoming.last_linked_pairing_id) return "linked";
+    return pending.profile_epoch === incoming.profile_epoch ? "waiting" : "changed";
+  }
+
+  async function refreshOverview() {
+    if (refreshing || document.hidden) return;
     refreshing = true;
     $("health-refresh").disabled = true;
     try {
-      overview = await api("/api/owner/overview");
+      const opening = !authorised;
+      const incoming = await api("/api/owner/overview");
+      const changed = overview && incoming.profile_epoch !== overview.profile_epoch;
+      overview = incoming;
       setLogin(false);
-      message("page-notice", "");
-      renderAccount();
-      renderHealth();
-      const results = await Promise.allSettled([
-        api("/api/diagnostics"),
-        initial || !lightingSaved ? loadLighting() : Promise.resolve(),
-      ]);
-      if (results[0].status === "fulfilled") {
-        diagnosticState = results[0].value;
-        message("health-notice", "");
-      } else if (!handleAuth(results[0].reason)) {
-        message("health-notice", "Some extra health details are unavailable. Refresh to try again.");
+      $("page-notice").hidden = true;
+      if (opening) show(section, false);
+      if (changed) {
+        message("account-result", "");
+        if (page === "person" || page === "guest-guide") show("library");
       }
+      renderAccount();
+      if (pairing) {
+        message("pairing-status", "");
+        const result = pairingResult(pairing, overview);
+        if (result === "waiting") return;
+        show("library");
+        message("account-result", result === "linked" ? "Library linked. Open Library on the display to browse." : "The listener changed. Create a new link if needed.");
+        $("library").scrollTop = 0;
+      }
+      const [diagnostics, people] = await Promise.allSettled([
+        api("/api/diagnostics"), api("/api/auth/status"),
+        !lightingDirty && !lightingBusy && !editingInput && page !== "edit" ? loadLighting() : null,
+      ]);
+      if (!authorised) return;
+      for (const result of [diagnostics, people]) {
+        if (result.status === "rejected" && handleAuth(result.reason)) return;
+      }
+      diagnosticState = diagnostics.value || null;
+      message("health-notice", diagnosticState ? "" : "Some device details are unavailable. Tap Refresh to try again.");
       renderHealth();
+      const complete = Array.isArray(people.value?.profiles);
+      renderPeople(complete ? people.value.profiles : []);
+      message("people-notice", complete ? "" : "Other linked people are unavailable. Trying again soon.");
     } catch (error) {
       $("loading").hidden = true;
-      if (!handleAuth(error)) {
-        const notice = $("page-notice");
-        message("page-notice", errorMessage(error));
-        const retry = document.createElement("button");
-        retry.className = "button button-quiet";
-        retry.type = "button";
-        text(retry, "Try again");
-        retry.addEventListener("click", () => refreshOverview(!overview));
-        notice.appendChild(retry);
+      if (handleAuth(error)) return;
+      if (!authorised) {
+        $("page-notice").hidden = false;
+        message("page-error", errorMessage(error));
+      } else if (pairing) {
+        message("pairing-status", "Could not check linking. Check your phone.");
+      } else {
+        $("health-summary").classList.add("attention");
+        text($("health-summary-text"), "Status unavailable");
+        message("health-notice", (lastHealthCheck ? "Last checked at " + lastHealthCheck + ". " : "") + "Tap Refresh to retry.");
+        message("people-notice", "Could not check the current listener.");
       }
     } finally {
       refreshing = false;
@@ -227,9 +411,24 @@
   }
   function scheduleRefresh() {
     clearTimeout(refreshTimer);
-    if (authorised && !document.hidden) refreshTimer = setTimeout(() => refreshOverview(), 30000);
+    if (authorised && !document.hidden) refreshTimer = setTimeout(refreshOverview, pairing ? 3500 : 30000);
   }
-
+  $("page-retry").addEventListener("click", refreshOverview);
+  $("health-refresh").addEventListener("click", refreshOverview);
+  $("login-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const input = $("owner-token");
+    const token = input.value.trim();
+    if (!token) return;
+    $("login-submit").disabled = true;
+    message("login-error", "");
+    try {
+      await post("/api/auth/owner", { token });
+      input.value = "";
+      await refreshOverview();
+    } catch (error) { message("login-error", errorMessage(error)); }
+    finally { input.value = ""; $("login-submit").disabled = false; }
+  });
   function drawPairingQR(value) {
     const root = $("pairing-qr");
     root.replaceChildren();
@@ -264,112 +463,177 @@
   }
   function clearPairing() {
     clearInterval(pairingTimer);
-    pairingTimer = null;
-    pairingExpires = 0;
-    pairingProfileEpoch = null;
-    $("pairing-url").value = "";
+    pairing = null;
+    $("pairing-link").replaceChildren();
     $("pairing-open").removeAttribute("href");
     $("pairing-qr").replaceChildren();
-    $("pairing-panel").hidden = true;
+    scheduleRefresh();
   }
   function updatePairingExpiry() {
-    const seconds = Math.max(0, Math.ceil((pairingExpires - Date.now()) / 1000));
+    if (!pairing) return;
+    const seconds = Math.max(0, Math.ceil((pairing.expiresAt - Date.now()) / 1000));
     if (!seconds) {
       clearInterval(pairingTimer);
-      pairingTimer = null;
-      $("pairing-panel").classList.add("expired");
-      text($("pairing-qr"), "This pairing code has expired.");
-      text($("pairing-expiry"), "Create a fresh pairing link to connect.");
-      $("pairing-url").value = "";
-      $("pairing-url").hidden = true;
+      $("pairing-qr").hidden = true;
+      $("pairing-qr").replaceChildren();
+      $("pairing-link").replaceChildren();
       $("pairing-open").removeAttribute("href");
       $("pairing-open").hidden = true;
-      $("pairing-copy").disabled = true;
+      $("pairing-copy").hidden = true;
+      $("pairing-renew").hidden = false;
+      text($("pairing-expiry"), "This link has expired.");
       return;
     }
-    text($("pairing-expiry"), `One use · expires in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
+    text($("pairing-expiry"), "One use · expires in " + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0"));
   }
-  async function createPairing(profileKind = "household") {
-    if (pairingBusy) return;
-    if (!["household", "guest"].includes(profileKind)) return;
+  async function createPairing(profileKind) {
+    if (pairingBusy || !authorised) return;
+    if (profileKind === "guest" && (overview.account?.kind === "household" || !overview.oauth?.pairing_ready)) {
+      show("guest-guide");
+      return;
+    }
+    const expectedEpoch = overview.profile_epoch;
+    const originPage = page;
     pairingBusy = true;
-    clearPairing();
-    $("pairing-create").disabled = true;
-    $("pairing-guest").disabled = true;
-    const button = $(profileKind === "guest" ? "pairing-guest" : "pairing-create");
-    button.disabled = true;
-    text(button, "Creating link…");
+    renderAccount();
+    const returnPerson = originPage === "person" ? selectedPerson : pairing?.returnPerson;
+    const status = originPage === "pairing-panel" ? "pairing-status" : originPage === "person" ? "disconnect-error" : "account-result";
+    message(status, "Creating link…");
     try {
-      const expectedEpoch = overview && overview.profile_epoch;
-      if (typeof expectedEpoch !== "string" || !expectedEpoch) throw new Error("Refresh settings before creating a pairing link.");
-      const pairing = await post("/api/auth/pairing", { profile_kind: profileKind, profile_epoch: expectedEpoch });
-      const url = pairing && safeWebURL(pairing.join_url);
-      if (!url || !Number.isFinite(Number(pairing.expires_in)) || Number(pairing.expires_in) <= 0) throw new Error("The display did not return a valid pairing link. Please try again.");
-      if (pairing.profile_kind !== profileKind || pairing.profile_epoch !== expectedEpoch || overview.profile_epoch !== expectedEpoch) throw new Error("The Spotify account changed. Refresh settings, then create a fresh pairing link.");
+      if (!expectedEpoch) throw new Error("Refresh settings before creating a link.");
+      const result = await post("/api/auth/pairing", { profile_kind: profileKind, profile_epoch: expectedEpoch });
+      if (!authorised || originPage !== page) return;
+      const url = safeWebURL(result?.join_url);
+      if (!url || !Number.isFinite(result.expires_in) || result.expires_in <= 0) throw new Error("The display did not return a valid link.");
+      if (result.profile_kind !== profileKind || result.profile_epoch !== expectedEpoch || overview.profile_epoch !== expectedEpoch) {
+        throw new Error("The listener changed. Create a new link.");
+      }
       clearPairing();
-      pairingProfileEpoch = pairing.profile_epoch;
-      text($("pairing-title"), profileKind === "guest" ? "Invite a guest for this session." : "Link your household library.");
-      text($("pairing-description"), profileKind === "guest" ? "Scan with a phone and sign in to the Spotify account currently playing on Pi Display. This creates expiring guest access for that profile; other household libraries stay linked." : "Scan with a phone and sign in to the Spotify account currently playing on Pi Display. This household library will be remembered for that account, without a local expiry.");
-      $("pairing-panel").classList.remove("expired");
-      $("pairing-panel").hidden = false;
-      $("pairing-url").hidden = false;
-      $("pairing-url").value = url.href;
-      // Following this on the display itself would spend the one-use code on
-      // the wrong device and leave the kiosk on a page made for phones.
+      pairing = { ...result, returnPerson, expiresAt: Date.now() + result.expires_in * 1000 };
+      message("account-result", "");
+      message("pairing-status", "");
       const onDisplay = !!overview.local_kiosk;
       $("pairing-open").hidden = onDisplay;
+      $("pairing-copy").hidden = onDisplay;
       if (!onDisplay) $("pairing-open").href = url.href;
-      $("pairing-copy").disabled = false;
-      pairingExpires = Date.now() + Number(pairing.expires_in) * 1000;
+      $("pairing-renew").hidden = true;
+      $("pairing-qr").hidden = false;
+      const guest = profileKind === "guest";
+      const hours = overview.guest_session_hours;
+      const who = overview.account?.display_name;
+      const instruction = onDisplay ? "Scan with your phone" : "Open or scan the link";
+      const duration = guest && hours ? " for " + hours + (hours === 1 ? " hour" : " hours") : "";
+      text($("pairing-description"), instruction + " to link " + (who ? who + "’s" : "the current listener’s") + (guest ? " guest" : " household") + " library" + duration + ".");
+      text($("pairing-link"), url.href);
       drawPairingQR(url.href);
       updatePairingExpiry();
       pairingTimer = setInterval(updatePairingExpiry, 1000);
-      $("pairing-panel").scrollIntoView({ block: "nearest", behavior: "smooth" });
-      toast("Pairing link ready. Scan it with your phone.");
+      show("pairing-panel");
+      scheduleRefresh();
     } catch (error) {
-      if (!handleAuth(error)) toast(errorMessage(error));
+      if (!handleAuth(error)) message(status, errorMessage(error));
     } finally {
       pairingBusy = false;
-      if (overview) renderAccount();
+      if (authorised) renderAccount();
     }
   }
+  $("pairing-create").addEventListener("click", () => createPairing("household"));
+  $("person-reconnect").addEventListener("click", () => {
+    if (selectedPerson?.account_id === overview.account?.account_id) createPairing(selectedPerson.kind);
+  });
+  $("pairing-guest").addEventListener("click", () => createPairing("guest"));
+  $("pairing-renew").addEventListener("click", () => createPairing(pairing.profile_kind));
+  $("pairing-copy").addEventListener("click", async () => {
+    if (!pairing || Date.now() >= pairing.expiresAt) return updatePairingExpiry();
+    try {
+      await navigator.clipboard.writeText($("pairing-link").textContent);
+      message("pairing-status", "Link copied.");
+    } catch (_) {
+      const range = document.createRange();
+      range.selectNodeContents($("pairing-link"));
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      message("pairing-status", "Link selected. Use your browser’s Copy action.");
+    }
+  });
 
-  function cloneDevices(devices) {
-    return (Array.isArray(devices) ? devices : []).map(device => ({ ...device, _key: ++deviceSequence }));
+  // Keep each light's uncommitted field values (including temporarily blank numbers)
+  // in its own editor. Switching devices never serialises or resets other cards.
+  const cards = () => [...$("lighting-devices").children];
+  const field = (card, name) => card.querySelector('[name="' + name + '"]');
+  function readDevice(card) {
+    const value = name => field(card, name).value;
+    const brightness = field(card, "brightness");
+    return {
+      host: value("host").trim(), name: value("name").trim(), pixel_count: Number(value("pixel_count")),
+      reverse: field(card, "reverse").checked, phase_offset: Number(value("phase_offset")),
+      brightness: brightness.value === brightness.defaultValue ? Number(brightness.dataset.level) : Number(brightness.value) / 100,
+      gamma: Number(value("gamma")),
+    };
   }
-  function collectDevices() {
-    return lightingDraft.map(device => {
-      const card = $("lighting-devices").querySelector(`[data-device-key="${device._key}"]`);
-      const value = name => card.querySelector(`[name="${name}"]`).value;
-      return {
-        host: value("host").trim(), name: value("name").trim(), pixel_count: Number(value("pixel_count")),
-        reverse: card.querySelector('[name="reverse"]').checked,
-        phase_offset: Number(value("phase_offset")), brightness: Number(value("brightness")) / 100,
-        gamma: Number(value("gamma")),
-      };
-    });
+  function editLight(card) {
+    for (const other of cards()) other.hidden = card !== other;
+    show("edit");
   }
-  function snapshotDraft() {
-    const values = collectDevices();
-    lightingDraft = values.map((value, index) => ({ ...value, _key: lightingDraft[index]._key }));
+  function followsHue(host) {
+    const hue = lightingSaved?.hue_follow;
+    return !!(host && hue?.enabled && hue.host?.toLowerCase() === host.toLowerCase());
+  }
+  function renderRows(saved = false) {
+    const list = $("lighting-rows");
+    const devices = cards();
+    list.replaceChildren();
+    for (const card of devices) {
+      const device = readDevice(card);
+      let hue = "";
+      if (followsHue(device.host)) {
+        const follow = lightingSaved.hue_follow;
+        const source = follow.light_id ? "Hue light " + follow.light_id : "Hue";
+        const status = follow.stale ? "Status unavailable" : follow.active ? "Active" : "Inactive";
+        hue = source + " · " + status + " · ";
+      }
+      text(card.querySelector(".hue-warning"), followsHue(card.dataset.host) && !followsHue(device.host)
+        ? "Changing this address will stop this light following Hue." : "");
+      const brightness = Number((device.brightness * 100).toFixed(2));
+      list.append(row(device.name || "New light", hue + brightness + "%", () => editLight(card)));
+    }
+    const count = devices.length;
+    const toggle = $("lighting-enabled");
+    if (!count) toggle.checked = false;
+    toggle.disabled = !count;
+    $("lighting-new").disabled = count >= 16;
+    const label = count ? "Sync " + (toggle.checked ? "on" : "off") + " · " + count + (count === 1 ? " light" : " lights") : "No lights added";
+    text($("lighting-badge"), (saved ? "Saved · " : "") + label);
+    $("lighting-badge").hidden = lightingDirty;
+  }
+  function saveStatus(copy, error = false) {
+    $("lighting-save-status").classList.toggle("error", error);
+    text($("lighting-save-status"), copy);
+  }
+  function updateSaveBar() {
+    document.querySelector(".save-bar").hidden = !lightingDirty;
+    $("lighting-save").disabled = lightingBusy || lightingConflict;
+    $("lighting-revert").disabled = lightingBusy;
+    text($("lighting-save"), lightingBusy ? "Saving…" : "Save changes");
+    text($("lighting-revert"), lightingConflict ? "Discard & reload" : "Discard");
+    $("lighting-fields").disabled = lightingBusy || !lightingSaved;
+  }
+  function hasLightingChanges(saved, enabled, devices) {
+    if (!saved || saved.enabled !== enabled || saved.devices.length !== devices.length) return true;
+    return devices.some((device, index) => Object.entries(device).some(([key, value]) =>
+      saved.devices[index][key] !== value));
   }
   function markLightingDirty() {
-    lightingDirty = true;
-    $("lighting-save").disabled = false;
-    $("lighting-revert").disabled = false;
-    $("lighting-save-status").classList.add("unsaved");
-    text($("lighting-save-status"), "Unsaved changes. Save to apply them to your lights.");
-  }
-  function setLightingClean() {
-    lightingDirty = false;
-    $("lighting-save").disabled = true;
-    $("lighting-revert").disabled = true;
-    $("lighting-save-status").classList.remove("unsaved");
-    text($("lighting-save-status"), "Your settings are up to date.");
+    const devices = cards().map(readDevice);
+    lightingDirty = lightingConflict || !!$("lighting-devices").querySelector("input:invalid") ||
+      hasLightingChanges(lightingSaved, !!devices.length && $("lighting-enabled").checked, devices);
+    updateSaveBar();
+    if (!lightingConflict) saveStatus("Changes apply when saved.");
+    renderRows();
   }
   function createField(device, name, label, options = {}) {
     const wrap = document.createElement("div");
-    wrap.className = `field${options.full ? " full-width" : ""}`;
+    wrap.className = "field";
     const title = document.createElement("label");
     const input = document.createElement("input");
     input.id = `light-${device._key}-${name}`;
@@ -383,7 +647,9 @@
     if (options.step != null) input.step = options.step;
     if (options.maxLength) input.maxLength = options.maxLength;
     if (options.placeholder) input.placeholder = options.placeholder;
-    input.value = options.value != null ? options.value : device[name] == null ? "" : device[name];
+    input.defaultValue = options.value ?? device[name] ?? "";
+    if (name === "brightness") input.dataset.level = device.brightness ?? 1;
+    if (input.type === "number" && input.min >= 0) input.inputMode = input.step === "1" ? "numeric" : "decimal";
     if (name === "host") {
       input.autocapitalize = "none";
       input.spellcheck = false;
@@ -393,28 +659,217 @@
     wrap.append(title, input);
     return wrap;
   }
+  function lightCard(saved) {
+    const device = { ...saved, _key: ++deviceSequence };
+    const card = document.createElement("article");
+    card.dataset.host = device.host;
+    card.hidden = true;
+    const fields = document.createElement("div");
+    fields.className = "fields";
+    fields.append(
+      createField(device, "name", "Light name", { maxLength: 64, placeholder: "By the turntable" }),
+      createField(device, "brightness", "Brightness (%)", { type: "number", min: 5, max: 100, step: "any", value: Math.round((device.brightness ?? 1) * 10000) / 100 }),
+      createField(device, "host", "IP address or hostname", { maxLength: 253, placeholder: "wled.local" }),
+      createField(device, "pixel_count", "LED count", { type: "number", min: 1, max: 2048, step: 1, value: device.pixel_count || 46 }),
+      createField(device, "phase_offset", "Position (turns)", { type: "number", min: -1, max: 1, step: "any", value: device.phase_offset ?? 0 }),
+      createField(device, "gamma", "Colour response (gamma)", { type: "number", min: 0.5, max: 3, step: "any", value: device.gamma ?? 1 }),
+    );
+    const warning = document.createElement("p");
+    warning.className = "hue-warning error";
+    const reverse = document.createElement("input");
+    reverse.type = "checkbox";
+    reverse.name = "reverse";
+    reverse.checked = !!device.reverse;
+    const label = document.createElement("label");
+    label.className = "reverse";
+    label.append(reverse, "Reverse direction");
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button danger";
+    text(remove, "Remove light");
+    remove.addEventListener("click", () => {
+      card.remove();
+      markLightingDirty();
+      show("lighting");
+    });
+    const footer = document.createElement("div");
+    footer.className = "line";
+    footer.append(label, remove);
+    const hint = document.createElement("small");
+    text(hint, "0.5 turns shifts the pattern halfway. Gamma 1 keeps the original colours.");
+    card.append(fields, warning, footer, hint);
+    return card;
+  }
+  function installLighting(status, saved = false) {
+    lightingSaved = status;
+    lightingDirty = lightingConflict = false;
+    $("lighting-devices").replaceChildren(...status.devices.map(lightCard));
+    $("lighting-enabled").checked = !!status.enabled && status.devices.length > 0;
+    updateSaveBar();
+    renderRows(saved);
+    message("lighting-error", "");
+    $("lighting-retry").hidden = true;
+  }
+  async function loadLighting(discard = false) {
+    if (lightingBusy || (!discard && (lightingDirty || page === "edit"))) return false;
+    const ticket = ++lightingLoadSequence;
+    if (discard) {
+      lightingBusy = true;
+      updateSaveBar();
+      saveStatus("Reloading lights…");
+    }
+    try {
+      const status = await api("/api/wled/status");
+      if (!authorised || ticket !== lightingLoadSequence || (!discard && (lightingDirty || page === "edit"))) return false;
+      if (!status?.revision || !Array.isArray(status.devices)) throw new Error("Cannot verify the saved lights. Refresh to try again.");
+      if (discard || status.revision !== lightingSaved?.revision ||
+          JSON.stringify(status.hue_follow) !== JSON.stringify(lightingSaved?.hue_follow)) installLighting(status);
+      message("lighting-error", "");
+      $("lighting-retry").hidden = true;
+      return true;
+    } catch (error) {
+      if (ticket !== lightingLoadSequence || handleAuth(error)) return false;
+      if (discard) saveStatus("Could not reload lights. Your draft is still here.", true);
+      else {
+        message("lighting-error", errorMessage(error));
+        $("lighting-retry").hidden = false;
+        if (!lightingSaved) text($("lighting-badge"), "Lights unavailable");
+      }
+      return false;
+    } finally {
+      if (discard) {
+        lightingBusy = false;
+        updateSaveBar();
+      }
+    }
+  }
+  async function discardLighting() {
+    if (lightingBusy || !lightingSaved) return false;
+    if (lightingConflict) {
+      if (!await loadLighting(true)) return false;
+    } else installLighting(lightingSaved);
+    show("lighting");
+    loadLighting();
+    return true;
+  }
+  function addLighting(found) {
+    if (cards().length >= 16 || lightingBusy) return;
+    const card = lightCard({ name: found?.name || found?.ip || "", host: found?.ip || "", pixel_count: found?.pixel_count || 46 });
+    $("lighting-devices").append(card);
+    if (cards().length === 1) $("lighting-enabled").checked = true;
+    markLightingDirty();
+    if (found) {
+      show("lighting");
+      $("lighting-rows").lastElementChild.scrollIntoView({block:"nearest"});
+    } else {
+      editLight(card);
+      focusField(field(card, "name"));
+    }
+  }
+  function cancelDiscovery() {
+    ++discoverySequence;
+    clearTimeout(discoveryTimer);
+    $("lighting-discover").disabled = false;
+  }
+  async function discoverLighting(secondPass = false) {
+    cancelDiscovery();
+    const ticket = discoverySequence;
+    $("lighting-discover").disabled = true;
+    const target = $("discovery-devices");
+    target.replaceChildren();
+    message("discovery-status", "Looking for WLED lights…");
+    try {
+      const result = await api("/api/wled/discovered");
+      if (ticket !== discoverySequence || page !== "add") return;
+      const devices = Array.isArray(result.devices) ? result.devices : [];
+      const known = new Set(cards().map(card => readDevice(card).host.toLowerCase()));
+      for (const device of devices) {
+        if (!device.ip || known.has(device.ip.toLowerCase())) continue;
+        target.append(row(device.name || device.ip, "Add", () => addLighting(device)));
+      }
+      if (target.children.length) message("discovery-status", "Choose a light to add.");
+      else if (devices.length) message("discovery-status", "All discovered lights are already added.");
+      else if (secondPass) message("discovery-status", "No lights found. Check the network or add one manually.");
+      else discoveryTimer = setTimeout(() => discoverLighting(true), 4500);
+    } catch (error) {
+      if (ticket === discoverySequence && !handleAuth(error)) message("discovery-status", errorMessage(error));
+    } finally {
+      if (ticket === discoverySequence) $("lighting-discover").disabled = false;
+    }
+  }
+  function validateLights() {
+    const known = new Set();
+    for (const card of cards()) {
+      const device = readDevice(card);
+      let input = card.querySelector("input:invalid");
+      let error;
+      if (input) error = input.labels[0].textContent + " · " + input.validationMessage;
+      else if (!device.name) { input = field(card, "name"); error = "Enter a name for this light."; }
+      else if (known.has(device.host.toLowerCase())) {
+        input = field(card, "host");
+        error = "Each light needs its own IP address or hostname.";
+      }
+      if (input) {
+        editLight(card);
+        saveStatus(error, true);
+        focusField(input, error);
+        return false;
+      }
+      known.add(device.host.toLowerCase());
+    }
+    return true;
+  }
+  async function saveLighting() {
+    if (!authorised || lightingBusy || !lightingDirty || lightingConflict || !validateLights()) return false;
+    const devices = cards().map(readDevice);
+    const enabled = devices.length > 0 && $("lighting-enabled").checked;
+    lightingBusy = true;
+    ++lightingLoadSequence;
+    updateSaveBar();
+    saveStatus("Saving lights…");
+    try {
+      const result = await post("/api/wled/devices", { devices, enabled, revision: lightingSaved.revision });
+      if (!result?.revision) throw new Error("Save was not confirmed. Check the lights before retrying.");
+      installLighting({ ...lightingSaved, devices, enabled, revision: result.revision }, true);
+      show("lighting");
+      refreshOverview();
+      return true;
+    } catch (error) {
+      if (error.status === 409) {
+        lightingConflict = true;
+        saveStatus("Lights changed elsewhere. Your draft is intact. Discard it to load the latest settings.", true);
+      } else if (!handleAuth(error)) saveStatus("Could not save. " + errorMessage(error), true);
+      return false;
+    } finally {
+      lightingBusy = false;
+      updateSaveBar();
+    }
+  }
+  $("lighting-form").addEventListener("submit", event => { event.preventDefault(); saveLighting(); });
+  $("lighting-form").addEventListener("input", markLightingDirty);
+  $("lighting-retry").addEventListener("click", () => loadLighting());
+  $("lighting-new").addEventListener("click", () => {
+    $("discovery-devices").replaceChildren();
+    message("discovery-status", "Find WLED lights on the same network as Pi Display.");
+    show("add");
+  });
+  $("lighting-add").addEventListener("click", () => addLighting());
+  $("lighting-discover").addEventListener("click", () => discoverLighting());
+  $("lighting-revert").addEventListener("click", discardLighting);
   function usesTouchKeyboard() {
     // Phones use their native keyboard. The local, square display needs keys
     // inside its physical circle, even when Chromium reports a fine pointer.
     return !!(overview && overview.local_kiosk && window.createTouchKeyboard &&
       window.matchMedia("(min-width: 1000px) and (min-aspect-ratio: 9/10) and (max-aspect-ratio: 11/10)").matches);
   }
-  function closeInputEditor(restoreFocus = true) {
-    const original = editingInput;
-    editingInput = null;
+  function closeInputEditor() {
     if (touchKeyboard) touchKeyboard.close();
-    $("owner-input-dialog").hidden = true;
+    $("owner-input-dialog").close();
     $("owner-input-value").value = "";
-    keyboardBackgroundState.forEach(([element, inert]) => { element.inert = inert; });
-    keyboardBackgroundState = [];
-    if (restoreFocus && original && original.isConnected && !original.disabled) {
-      restoringInputFocus = true;
-      original.focus({ preventScroll: true });
-      restoringInputFocus = false;
-    }
+    editingInput = null;
   }
   function applyInputEditor() {
-    if (!editingInput || !editingInput.isConnected) return closeInputEditor(false);
+    if (!editingInput || !editingInput.isConnected) return closeInputEditor();
     const original = editingInput;
     const nextValue = $("owner-input-value").value;
     if (original.type === "number" && (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(nextValue.trim()) || !Number.isFinite(Number(nextValue)))) {
@@ -429,355 +884,99 @@
       message("owner-input-error", validation || "Check this value and try again.");
       return false;
     }
-    original.dispatchEvent(new Event("input", { bubbles: true }));
+    if (original.value !== previousValue) original.dispatchEvent(new Event("input", { bubbles: true }));
     original.dispatchEvent(new Event("change", { bubbles: true }));
     closeInputEditor();
     return true;
   }
-  function openInputEditor(input) {
-    if (restoringInputFocus || editingInput || !usesTouchKeyboard() || input.disabled || input.readOnly || !input.matches('input[type="text"], input[type="number"]')) return;
+  function stepLight(direction) {
+    if (!editingInput) return;
+    const editor = $("owner-input-value");
+    const value = editor.value.trim() && Number.isFinite(Number(editor.value))
+      ? Number(editor.value) : Number(editingInput.value);
+    const position = editingInput.name === "phase_offset";
+    const next = value + direction * (position ? 1 / 24 : 5);
+    editor.value = String(Number(Math.min(Number(editingInput.max),
+      Math.max(Number(editingInput.min), next)).toFixed(position ? 6 : 2)));
+    editor.dispatchEvent(new Event("input", {bubbles:true}));
+    editor.focus({preventScroll:true});
+    editor.select();
+  }
+  $("owner-step-down").addEventListener("click", () => stepLight(-1));
+  $("owner-step-up").addEventListener("click", () => stepLight(1));
+  function focusField(input, error = "") {
+    input.focus();
+    if (!usesTouchKeyboard() || editingInput || input.disabled || input.readOnly) return;
     if (!touchKeyboard) touchKeyboard = window.createTouchKeyboard({ element: $("owner-touch-keyboard"), onDone: applyInputEditor });
     editingInput = input;
     const label = input.labels && input.labels[0] ? input.labels[0].textContent : "Light setting";
     text($("owner-input-title"), label);
-    text($("owner-input-label"), label);
     const numeric = input.type === "number";
     text($("owner-input-hint"), numeric ? `${input.min ? `Minimum ${input.min}. ` : ""}${input.max ? `Maximum ${input.max}. ` : ""}Tap Done to use this value.` : input.name === "host" ? "Use an IP address or hostname, without http:// or a port." : "Use the keyboard below, then tap Done.");
+    const increment = input.name === "phase_offset" ? "1/24 turn" : input.name === "brightness" ? "5%" : "";
+    $("owner-step-down").hidden = $("owner-step-up").hidden = !increment;
+    if (increment) {
+      text($("owner-input-hint"), "Adjust by " + increment + " or enter a value from " + input.min + " to " + input.max + ".");
+      $("owner-step-down").setAttribute("aria-label", "Decrease by " + increment);
+      $("owner-step-up").setAttribute("aria-label", "Increase by " + increment);
+    }
     const editor = $("owner-input-value");
     editor.value = input.value;
     if (input.maxLength > 0) editor.maxLength = input.maxLength;
     else editor.removeAttribute("maxlength");
-    message("owner-input-error", "");
-    $("owner-input-dialog").hidden = false;
-    keyboardBackgroundState = [$("main"), document.querySelector(".topbar")].map(element => [element, element.inert]);
-    keyboardBackgroundState.forEach(([element]) => { element.inert = true; });
-    touchKeyboard.open(editor, { numeric, doneLabel: "Done" });
-    editor.focus({ preventScroll: true });
-    editor.setSelectionRange(0, editor.value.length);
+    message("owner-input-error", error);
+    $("owner-input-dialog").showModal();
+    touchKeyboard.open(editor, { numeric, decimals: input.step === "any", signed: Number(input.min) < 0, doneLabel: "Done" });
+    editor.focus({preventScroll:true});
+    editor.select();
   }
-  function renderLighting() {
-    const list = $("lighting-devices");
-    list.replaceChildren();
-    if (!lightingDraft.length) {
-      const empty = document.createElement("div");
-      empty.className = "empty-lights";
-      const icon = document.createElement("span");
-      icon.setAttribute("aria-hidden", "true");
-      text(icon, "✧");
-      const copy = document.createElement("p");
-      text(copy, "No lights added yet. Find WLED lights on your network, or add one by its address.");
-      empty.append(icon, copy);
-      list.appendChild(empty);
-    }
-    for (const device of lightingDraft) {
-      const card = document.createElement("article");
-      card.className = "device-card";
-      card.dataset.deviceKey = device._key;
-      const heading = document.createElement("div");
-      heading.className = "device-heading";
-      const title = document.createElement("h3");
-      text(title, device.name || "New light");
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.className = "remove-device";
-      remove.setAttribute("aria-label", `Remove ${device.name || "new light"}`);
-      text(remove, "Remove");
-      remove.addEventListener("click", () => {
-        snapshotDraft();
-        lightingDraft = lightingDraft.filter(item => item._key !== device._key);
-        renderLighting();
-        markLightingDirty();
-      });
-      heading.append(title, remove);
-      const fields = document.createElement("div");
-      fields.className = "device-fields";
-      fields.append(
-        createField(device, "name", "Light name", { full: true, maxLength: 64, placeholder: "Behind the record player" }),
-        createField(device, "host", "IP address or hostname", { maxLength: 253, placeholder: "wled.local" }),
-        createField(device, "pixel_count", "LED count", { type: "number", min: 1, max: 2048, step: 1, value: device.pixel_count || 46 }),
-      );
-      const details = document.createElement("details");
-      const summary = document.createElement("summary");
-      text(summary, "Fine-tune this light");
-      const fineFields = document.createElement("div");
-      fineFields.className = "device-fields";
-      fineFields.append(
-        createField(device, "brightness", "Brightness (%)", { type: "number", min: 5, max: 100, step: "any", value: Math.round((device.brightness == null ? 1 : device.brightness) * 10000) / 100 }),
-        createField(device, "phase_offset", "Position offset (turns)", { type: "number", min: -1, max: 1, step: "any", value: device.phase_offset || 0 }),
-        createField(device, "gamma", "Colour response (gamma)", { type: "number", min: 0.5, max: 3, step: "any", value: device.gamma == null ? 1 : device.gamma }),
-      );
-      const reverseLabel = document.createElement("label");
-      reverseLabel.className = "checkbox-label";
-      const reverse = document.createElement("input");
-      reverse.type = "checkbox";
-      reverse.name = "reverse";
-      reverse.checked = !!device.reverse;
-      reverseLabel.append(reverse, document.createTextNode("Reverse direction"));
-      fineFields.appendChild(reverseLabel);
-      const fineHint = document.createElement("p");
-      fineHint.className = "hint";
-      text(fineHint, "Offset 0.5 moves the pattern halfway around the strip. Gamma 1 keeps the original colour response.");
-      details.append(summary, fineFields, fineHint);
-      card.append(heading, fields, details);
-      list.appendChild(card);
-    }
-    text($("lighting-count"), `${lightingDraft.length} of 16 lights`);
-    $("lighting-add").disabled = lightingDraft.length >= 16;
-    renderDiscovered();
-  }
-  async function loadLighting() {
-    $("lighting-fields").disabled = true;
-    $("lighting-retry").hidden = true;
-    try {
-      const status = await api("/api/wled/status");
-      lightingSaved = status;
-      lightingDraft = cloneDevices(status.devices);
-      $("lighting-enabled").checked = !!status.enabled;
-      renderLighting();
-      setLightingClean();
-      text($("lighting-badge"), status.enabled ? "Sync on" : "Sync off");
-      $("lighting-badge").classList.toggle("muted", !status.enabled);
-      message("lighting-error", "");
-      $("lighting-fields").disabled = false;
-    } catch (error) {
-      if (!handleAuth(error)) message("lighting-error", errorMessage(error));
-      $("lighting-retry").hidden = false;
-      text($("lighting-badge"), "Unavailable");
-      $("lighting-badge").classList.add("muted");
-    }
-  }
-  function addLighting(device = {}) {
-    if (lightingDraft.length >= 16) return toast("You can add up to 16 lights.");
-    snapshotDraft();
-    lightingDraft.push({ name: "", host: "", pixel_count: 46, brightness: 1, phase_offset: 0, gamma: 1, reverse: false, ...device, _key: ++deviceSequence });
-    if (lightingDraft.length === 1) $("lighting-enabled").checked = true;
-    renderLighting();
-    markLightingDirty();
-    const card = $("lighting-devices").lastElementChild;
-    card.querySelector('input[name="name"]').focus();
-  }
-  function renderDiscovered() {
-    const target = $("discovery-devices");
-    target.replaceChildren();
-    const hosts = new Set(lightingDraft.map(device => device.host));
-    for (const device of discoveryDevices) {
-      if (hosts.has(device.ip)) continue;
-      const row = document.createElement("div");
-      row.className = "discovered-device";
-      const label = document.createElement("p");
-      text(label, device.name || device.ip);
-      const address = document.createElement("small");
-      text(address, `${device.ip}${device.pixel_count ? ` · ${device.pixel_count} LEDs` : ""}`);
-      label.appendChild(address);
-      const add = document.createElement("button");
-      add.type = "button";
-      add.className = "button button-quiet";
-      text(add, "Add");
-      add.disabled = lightingDraft.length >= 16;
-      add.setAttribute("aria-label", `Add ${device.name || device.ip}`);
-      add.addEventListener("click", () => addLighting({ name: device.name || device.ip, host: device.ip, pixel_count: device.pixel_count || 46 }));
-      row.append(label, add);
-      target.appendChild(row);
-    }
-    if (discoveryDevices.length && !target.children.length) text($("discovery-status"), "All discovered lights have been added. You can still add one manually.");
-  }
-  async function discoverLighting(secondPass = false) {
-    $("lighting-discovery").hidden = false;
-    $("lighting-discover").disabled = true;
-    text($("discovery-status"), "Looking for WLED lights on your network…");
-    clearTimeout(discoveryTimer);
-    try {
-      const result = await api("/api/wled/discovered");
-      discoveryDevices = Array.isArray(result.devices) ? result.devices : [];
-      text($("discovery-status"), discoveryDevices.length ? "Lights found nearby. Add one, then save your lighting settings." : secondPass ? "No lights found yet. Check they’re on the same network, or add an address manually." : "The network scan is running. Checking again in a moment…");
-      renderDiscovered();
-      if (!secondPass && !discoveryDevices.length) discoveryTimer = setTimeout(() => { if (authorised && !document.hidden) discoverLighting(true); }, 4500);
-    } catch (error) {
-      if (!handleAuth(error)) text($("discovery-status"), errorMessage(error));
-    } finally { $("lighting-discover").disabled = false; }
-  }
-  async function saveLighting(event) {
-    event.preventDefault();
-    if (lightingBusy || !lightingDirty) return;
-    // A browser can't point at a field inside a closed section, so open it.
-    const invalid = $("lighting-form").querySelector("input:invalid");
-    if (invalid) {
-      const details = invalid.closest("details");
-      if (details) details.open = true;
-      const label = invalid.labels && invalid.labels[0];
-      message("lighting-error", `${label ? label.textContent.trim() + ": " : ""}${invalid.validationMessage}`);
-      invalid.focus();
-      return;
-    }
-    const devices = collectDevices();
-    const enabled = $("lighting-enabled").checked;
-    if (new Set(devices.map(device => device.host.toLowerCase())).size !== devices.length) return message("lighting-error", "Each light needs its own IP address or hostname. Remove the duplicate before saving.");
-    lightingBusy = true;
-    $("lighting-fields").disabled = true;
-    text($("lighting-save"), "Saving…");
-    try {
-      await post("/api/wled/devices", { devices, enabled });
-      lightingSaved = { devices, enabled };
-      lightingDraft = cloneDevices(devices);
-      renderLighting();
-      setLightingClean();
-      text($("lighting-badge"), enabled ? "Sync on" : "Sync off");
-      $("lighting-badge").classList.toggle("muted", !enabled);
-      message("lighting-error", "");
-      toast("Lighting saved.");
-      refreshOverview();
-    } catch (error) {
-      if (!handleAuth(error)) message("lighting-error", errorMessage(error));
-    } finally {
-      lightingBusy = false;
-      $("lighting-fields").disabled = false;
-      text($("lighting-save"), "Save lighting");
-    }
-  }
-
-  $("login-form").addEventListener("submit", async event => {
-    event.preventDefault();
-    const input = $("owner-token");
-    const token = input.value.trim();
-    if (!token) return;
-    $("login-submit").disabled = true;
-    message("login-error", "");
-    try {
-      await post("/api/auth/owner", { token });
-      input.value = "";
-      await refreshOverview(true);
-    } catch (error) { message("login-error", errorMessage(error)); }
-    finally { input.value = ""; $("login-submit").disabled = false; }
+  $("lighting-devices").addEventListener("click", event => {
+    if (event.target.matches('input[type="number"],input[type="text"]')) focusField(event.target);
   });
-  $("pairing-create").addEventListener("click", () => createPairing("household"));
-  $("pairing-guest").addEventListener("click", () => createPairing("guest"));
-  $("pairing-copy").addEventListener("click", async () => {
-    const input = $("pairing-url");
-    if (!input.value || Date.now() >= pairingExpires) return updatePairingExpiry();
-    try {
-      if (!navigator.clipboard || !window.isSecureContext) throw new Error("Clipboard unavailable");
-      await navigator.clipboard.writeText(input.value);
-      toast("Pairing link copied.");
-    } catch (_) {
-      input.focus(); input.select();
-      toast("Link selected. Copy it using your browser’s copy action.");
-    }
-  });
-  $("disconnect-show").addEventListener("click", () => {
-    const account = overview && overview.account || {};
-    if (!account.account_id) return toast("Refresh settings before disconnecting a library.");
-    disconnectAccountId = account.account_id;
-    text($("disconnect-confirm-copy"), `Disconnect ${account.display_name ? `${account.display_name}’s library` : "this library"}? Its playlists and saved albums will leave this profile’s shelf. Other household libraries stay linked.`);
-    $("disconnect-confirm").hidden = false;
-    $("disconnect-cancel").focus();
-  });
-  $("disconnect-cancel").addEventListener("click", () => {
-    disconnectAccountId = null;
-    $("disconnect-confirm").hidden = true;
-    $("disconnect-show").focus();
-  });
-  $("disconnect-confirm-button").addEventListener("click", async () => {
-    if (!disconnectAccountId) return;
-    const button = $("disconnect-confirm-button");
-    button.disabled = true;
-    try {
-      await post("/api/auth/disconnect", { account_id: disconnectAccountId });
-      disconnectAccountId = null;
-      $("disconnect-confirm").hidden = true;
-      clearPairing();
-      toast("Library disconnected.");
-      await refreshOverview();
-    } catch (error) { if (!handleAuth(error)) toast(errorMessage(error)); }
-    finally { button.disabled = false; }
-  });
-  $("health-refresh").addEventListener("click", () => refreshOverview());
-  $("lighting-retry").addEventListener("click", loadLighting);
-  $("lighting-add").addEventListener("click", () => addLighting());
-  $("lighting-discover").addEventListener("click", () => discoverLighting());
-  $("lighting-form").addEventListener("input", markLightingDirty);
-  $("lighting-form").addEventListener("change", markLightingDirty);
-  $("lighting-form").addEventListener("submit", saveLighting);
-  $("lighting-form").addEventListener("focusin", event => {
-    if (event.target instanceof HTMLInputElement) openInputEditor(event.target);
-  });
-  $("lighting-form").addEventListener("click", event => {
-    if (event.target instanceof HTMLInputElement) openInputEditor(event.target);
-  });
-  $("owner-input-cancel").addEventListener("click", () => closeInputEditor());
-  $("owner-input-apply").addEventListener("click", applyInputEditor);
+  $("owner-input-cancel").addEventListener("click", closeInputEditor);
+  $("owner-input-dialog").addEventListener("cancel", event => { event.preventDefault(); closeInputEditor(); });
   $("owner-input-value").addEventListener("input", () => message("owner-input-error", ""));
-  $("owner-input-dialog").addEventListener("keydown", event => {
-    if (event.key === "Escape") { event.preventDefault(); closeInputEditor(); }
+  $("owner-input-value").addEventListener("keydown", event => {
     if (event.key === "Enter") { event.preventDefault(); applyInputEditor(); }
-    if (event.key === "Tab") {
-      const controls = [...$("owner-input-dialog").querySelectorAll('button:not(:disabled), input')].filter(element => element.getClientRects().length);
-      if (!controls.length) return;
-      const first = controls[0];
-      const last = controls[controls.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-    }
   });
   window.addEventListener("resize", () => {
     if (editingInput && !usesTouchKeyboard()) closeInputEditor();
   });
-  $("lighting-revert").addEventListener("click", () => {
-    if (!lightingSaved) return;
-    lightingDraft = cloneDevices(lightingSaved.devices);
-    $("lighting-enabled").checked = !!lightingSaved.enabled;
-    renderLighting();
-    setLightingClean();
-    message("lighting-error", "");
-    toast("Unsaved lighting changes discarded.");
-  });
-  function updateSectionLinks() {
-    document.querySelectorAll(".section-nav a").forEach(link => {
-      const current = link.hash === (location.hash || "#library");
-      link.classList.toggle("current", current);
-      if (current) link.setAttribute("aria-current", "location");
-      else link.removeAttribute("aria-current");
-    });
-  }
-  window.addEventListener("hashchange", updateSectionLinks);
-  updateSectionLinks();
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { clearTimeout(refreshTimer); clearTimeout(discoveryTimer); }
-    else {
-      if (pairingExpires) updatePairingExpiry();
-      if (authorised) refreshOverview();
-    }
-  });
   window.addEventListener("beforeunload", event => {
-    if (!lightingDirty) return;
+    if (!lightingDirty && !lightingBusy) return;
     event.preventDefault();
     event.returnValue = "";
   });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { clearTimeout(refreshTimer); cancelDiscovery(); }
+    else { updatePairingExpiry(); refreshOverview(); }
+  });
   window.addEventListener("pagehide", () => {
-    clearTimeout(refreshTimer); clearTimeout(discoveryTimer); clearInterval(pairingTimer);
+    clearTimeout(refreshTimer);
+    cancelDiscovery();
+    clearInterval(pairingTimer);
     $("owner-token").value = "";
-    closeInputEditor(false);
+    closeInputEditor();
   });
   window.addEventListener("pageshow", event => {
     if (!event.persisted) return;
-    if (pairingExpires) {
-      updatePairingExpiry();
+    if (pairing) {
       clearInterval(pairingTimer);
-      if (Date.now() < pairingExpires) pairingTimer = setInterval(updatePairingExpiry, 1000);
+      pairingTimer = setInterval(updatePairingExpiry, 1000);
+      updatePairingExpiry();
     }
-    if (authorised) refreshOverview();
+    refreshOverview();
   });
-  // The display's own panel goes back to the player when it has been left on
-  // Settings, unless a pairing code is live or lighting edits are unsaved.
   const KIOSK_RETURN_MS = 5 * 60 * 1000;
   let lastInputAt = Date.now();
   for (const type of ["pointerdown", "keydown", "input", "scroll"]) {
-    document.addEventListener(type, () => { lastInputAt = Date.now(); }, { capture: true, passive: true });
+    document.addEventListener(type, () => { lastInputAt = Date.now(); }, {capture:true, passive:true});
   }
-  function returnToPlayerWhenIdle() {
-    if (!overview || !overview.local_kiosk || lightingDirty || lightingBusy || pairingBusy) return;
-    if (Date.now() < pairingExpires || Date.now() - lastInputAt < KIOSK_RETURN_MS) return;
+  setInterval(() => {
+    if (!overview?.local_kiosk || lightingBusy || lightingDirty || pairingBusy) return;
+    if (editingInput && $("owner-input-value").value !== editingInput.value) return;
+    if (Date.now() < pairing?.expiresAt || Date.now() - lastInputAt < KIOSK_RETURN_MS) return;
     location.assign("/");
-  }
-  setInterval(returnToPlayerWhenIdle, 15000);
-  refreshOverview(true);
+  }, 15000);
+  refreshOverview();
 })();

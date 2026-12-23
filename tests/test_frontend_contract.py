@@ -63,7 +63,7 @@ def test_volume_sender_serializes_and_delivers_latest_value_after_slow_response(
       const setTimeout = callback => { const id = ++timerId; timers.set(id, callback); return id; };
       const clearTimeout = id => timers.delete(id);
       const renderVolume = () => {};
-      const showWledToast = message => messages.push(message);
+      const showPlayerNotice = message => messages.push(message);
       const poll = () => polls++;
       const fetch = (url, options) => new Promise(resolve => requests.push({url, options, resolve}));
       const fire = id => { const callback = timers.get(id); timers.delete(id); return callback(); };
@@ -87,17 +87,24 @@ def test_volume_sender_serializes_and_delivers_latest_value_after_slow_response(
         assert.equal(messages.length, 1, 'failed changes need visible feedback');
         assert.equal(polls, 1, 'failed changes must reconcile receiver state');
         assert.equal(timers.size, 0);
+        setVolume(35);
+        const pending = fire(volSendTimer);
+        requests[2].resolve({ok:true,status:202});
+        await pending;
+        assert.match(messages[1],/not confirmed/);
+        assert.equal(polls, 2);
+        assert.equal(timers.size, 0);
       })().catch(error => { console.error(error); process.exit(1); });
     """)
 
 
 def test_primary_controls_are_semantic_buttons():
     controls = _controls()
-    for element_id in ("skip-prev", "skip-next", "pause-btn", "wled-chip"):
+    for element_id in ("skip-prev", "skip-next", "pause-btn", "light-dismiss", "tl-close", "tl-back"):
         tag, attributes = controls[element_id]
         assert tag == "button"
         assert attributes.get("type") == "button"
-        assert attributes.get("aria-label") or element_id == "wled-chip"
+        assert attributes.get("aria-label")
 
     # Button conversion must not introduce Chromium's native padding/surface.
     control_reset = INDEX.split(".skip-btn,", 1)[1].split("}", 1)[0]
@@ -255,14 +262,18 @@ def test_lrc_fraction_is_normalized_to_milliseconds():
     assert "parseInt(m[3]) * 10" not in INDEX
 
 
-def test_modal_and_tracklist_expose_accessible_state():
+def test_tracks_has_an_accessible_dialog_and_own_working_navigation():
     controls = _controls()
-    _, tracklist = controls["tracklist"]
-    _, modal = controls["wled-modal"]
-    assert tracklist.get("role") == "dialog"
-    assert tracklist.get("aria-hidden") == "true"
-    assert modal.get("aria-modal") == "true"
-    assert modal.get("aria-labelledby") == "wled-title"
+    _, tracks = controls["tracklist"]
+    assert tracks.get("role") == "dialog"
+    assert tracks.get("aria-hidden") == "true"
+    assert tracks.get("aria-modal") == "true"
+    assert tracks.get("aria-labelledby") == "tl-heading"
+    assert 'tlCloseBtn.addEventListener("click", closeTracklist)' in INDEX
+    assert "{% set dock = 'tracks' %}{% include 'music-dock.html' %}" in INDEX
+    assert '#viewport.tracklisting #display-nav { visibility: hidden; }' in INDEX
+    assert 'id="time-row" aria-hidden="true"' in INDEX
+    assert 'id="pill" role="status"' not in INDEX
 
 
 def test_join_page_describes_receiver_bound_private_pairing():
@@ -274,12 +285,12 @@ def test_join_page_describes_receiver_bound_private_pairing():
     assert "never another person’s library" in JOIN.lower()
     assert 'href="/login"' in JOIN
     assert "/login?playlist=" not in JOIN
-    assert "your crate is linked" in CONNECT.lower()
-    assert "safe house picks" in CONNECT.lower()
+    assert "your library is linked" in CONNECT.lower()
+    assert "house picks" in CONNECT.lower()
 
 
 def test_wled_refresh_is_slow_and_sleeps_with_the_screen():
-    assert "const WLED_STATUS_INTERVAL = 15000" in INDEX
+    assert 'fetch("/api/wled/discovered?routine=1")' in INDEX
     assert "const WLED_DEVICES_INTERVAL = 30000" in INDEX
     assert "setInterval(refreshWled" not in INDEX
     assert "if (wledRefreshTimer) clearTimeout(wledRefreshTimer)" in INDEX
@@ -405,13 +416,14 @@ def test_explorer_profile_adapter_never_rolls_back_a_receiver_handoff():
 def test_crate_invalidation_retires_the_explorer_in_the_same_turn():
     _run_node("\n".join((
         "let crateData = {}, crateBuilding = true, shelfFetchedAt = 0, shelfRetryAt = 0, shelfRetryTimer = null;",
-        "let explorerClears = 0, shelfClears = 0;",
+        "let explorerClears = 0, shelfClears = 0, trackClears = 0;",
+        "const state = {tracklisting:true}; function closeTracklist() {trackClears++;}",
         "const explorerUi = {invalidateProfile() {explorerClears++;}};",
         "function cancelCratePreloads() {} function renderCrateProfilePrompt() {}",
         "function clearCrateUi() {shelfClears++;}",
         _js_function("invalidateCrateContents"),
         "invalidateCrateContents();",
-        "if (explorerClears !== 1 || shelfClears !== 1 || crateData !== null) throw new Error('private surfaces did not clear together');",
+        "if (explorerClears !== 1 || shelfClears !== 1 || trackClears !== 1 || crateData !== null) throw new Error('private surfaces did not clear together');",
     )))
 
 
@@ -437,7 +449,7 @@ def test_unlinked_crate_uses_safe_generic_copy_and_pairing_cta():
     assert "House picks are showing" in INDEX
     assert "Link this household Spotify account to show its playlists and albums" in INDEX
     assert "Household Spotify linking is temporarily unavailable" in INDEX
-    assert "Linked household crates return automatically; everyone else sees House picks" in INDEX
+    assert "Linked libraries return automatically. Everyone else sees House picks" in INDEX
     assert 'fetch("/api/idle/playlists"' in INDEX
     assert 'url.protocol === "http:" || url.protocol === "https:"' in INDEX
     assert "crateProfileCopy.textContent = message" in INDEX
@@ -464,7 +476,7 @@ def test_rotation_is_explicitly_labelled_as_top_listening_approximation():
         _js_function("crateSectionDisplayTitle"),
         "const rotation = { id: 'rotation', title: 'Your rotation' };",
         "if (!crateSectionIsTopListening(rotation, 0)) throw new Error('rotation section not recognized');",
-        "if (crateSectionDisplayTitle(rotation, 0) !== 'Your rotation · top listening') throw new Error('rotation approximation label missing');",
+        "if (crateSectionDisplayTitle(rotation, 0) !== 'Top listening') throw new Error('rotation approximation label missing');",
         "if (crateSectionDisplayTitle({ id: 'house', title: 'House picks' }, 1) !== 'House picks') throw new Error('house label changed');",
     ))
     _run_node(source)
@@ -501,21 +513,35 @@ def test_idle_transition_closes_tracklist_and_neutralises_artwork():
     assert "epoch invalidates every older image/palette promise" in INDEX
 
 
-def test_playback_transition_retires_wled_setup_and_serialises_mutations():
-    playback = INDEX.split("function applyPlaybackData(data)", 1)[1].split(
-        "function handlePlaybackError", 1
-    )[0]
-    assert 'wledModal.classList.contains("open")' in playback
-    assert "closeWledModal()" in playback
-    assert "updateWledChipVisibility()" in playback
-    _, chip = _controls()["wled-chip"]
-    assert chip.get("tabindex") == "-1"
-    assert "let wledMutationQueue = Promise.resolve()" in INDEX
-    assert "serialiseWledMutation" in INDEX
+def test_light_discovery_links_to_the_single_settings_editor_and_never_writes():
+    assert "updateWledChipVisibility()" in _js_function("applyPlaybackData")
+    tag, chip = _controls()["wled-chip"]
+    assert tag == "a"
+    assert chip["href"] == "/owner?section=lighting"
+    assert "/api/wled/devices" not in INDEX
+    assert "wled-modal" not in _controls()
+    assert "setTimeout(dismissLightPrompt, 20000)" in INDEX
+    _run_node("\n".join((
+        "const assert = require('node:assert/strict');",
+        "const lightPrompt = {}, wledChip = {querySelector() {return {};}};",
+        "let screenDimmed = false, utilityPanelOpen = false, lightPromptTimer = null;",
+        "const state = {trackId:null}, connectionStatus = {textContent:''}, dismissedLights = new Set();",
+        "let needsLink=false;function crateProfileNeedsLink() {return needsLink;}",
+        "let suggestedLights = ['first'];",
+        "const setTimeout = () => 1; const clearTimeout = () => {};",
+        _js_function("updateWledChipVisibility"),
+        _js_function("dismissLightPrompt"),
+        "updateWledChipVisibility();assert(!lightPrompt.hidden);",
+        "dismissLightPrompt();updateWledChipVisibility();assert(lightPrompt.hidden);",
+        "suggestedLights.push('second');updateWledChipVisibility();assert(!lightPrompt.hidden);",
+        "needsLink=true;updateWledChipVisibility();assert(lightPrompt.hidden);needsLink=false;",
+        "state.trackId='playing';updateWledChipVisibility();assert(lightPrompt.hidden);",
+        "state.trackId=null;screenDimmed=true;updateWledChipVisibility();assert(lightPrompt.hidden);",
+    )))
 
 
 def test_reduced_motion_and_static_scenes_do_not_run_full_rate():
-    assert "if (REDUCED_MOTION) {\n      tlOffset = target" in INDEX
+    assert "requestAnimationFrame" not in _js_function("tlUpdateHighlight")
     assert "if (REDUCED_MOTION) {\n        crateScroll = crateTarget" in INDEX
     assert "minimizeProg = minTarget" in INDEX
     assert "function animationNeedsFullRate()" in INDEX
@@ -527,24 +553,23 @@ def test_reduced_motion_and_static_scenes_do_not_run_full_rate():
     )[0]
 
 
-def test_wled_dialog_traps_initial_focus_and_inerts_background():
-    assert 'setModalLayersInert("wled", wledBackgroundLayers, true)' in INDEX
-    assert 'setModalLayersInert("wled", wledBackgroundLayers, false)' in INDEX
+def test_tracks_dialog_traps_only_at_edges_and_inerts_background():
+    assert 'setModalLayersInert("utility", [...sharedPlayerBackgroundLayers, tlEl], open)' in INDEX
     assert 'setModalLayersInert("tracklist", tracklistBackgroundLayers, true)' in INDEX
     assert 'setModalLayersInert("tracklist", tracklistBackgroundLayers, false)' in INDEX
     assert "record.owners.add(owner)" in INDEX
     assert "layer.inert = record.initial" in INDEX
-    assert "document.activeElement === panel" in INDEX
+    assert "document.activeElement === (e.shiftKey ? first : last)" in INDEX
     assert "(e.shiftKey ? last : first).focus()" in INDEX
     _run_node("\n".join((
         "const modalInertRecords = new Map();",
         _js_function("setModalLayersInert"),
         "const shared = { inert: false }; const preInert = { inert: true };",
         'setModalLayersInert("tracklist", [shared, preInert], true);',
-        'setModalLayersInert("wled", [shared], true);',
+        'setModalLayersInert("utility", [shared], true);',
         'setModalLayersInert("tracklist", [shared, preInert], false);',
         'if (!shared.inert || !preInert.inert) throw new Error("overlap/original inert state lost");',
-        'setModalLayersInert("wled", [shared], false);',
+        'setModalLayersInert("utility", [shared], false);',
         'if (shared.inert || !preInert.inert) throw new Error("final inert state not restored");',
     )))
 
@@ -604,48 +629,81 @@ def test_routine_stream_recycle_keeps_the_shelf_and_reverifies_at_once():
     )))
 
 
-def _run_wled(steps):
+def test_swipe_preview_and_commit_share_the_same_thresholds_and_ignore_speed():
     _run_node("\n".join((
-        "const tuned = [{host:'a',gamma:2.2,brightness:0.4},{host:'b',pixel_count:162}];",
-        "let server = {enabled:true,devices:tuned}, reachable = true, wledStatus = null, wledStatusError = '';",
-        "let wledMutationQueue = Promise.resolve();const pushes = [], toasts = [];",
-        "const wledPower = {textContent:'',classList:{toggle(){}}};",
-        "async function fetchWledStatus() {if (reachable) {wledStatus = structuredClone(server);wledStatusError = '';renderWledPower();} else wledStatusError = 'offline';}",
-        "async function pushWledDevices(devices, enabled) {pushes.push({devices,enabled});server = {devices,enabled};await fetchWledStatus();return true;}",
-        "function showWledToast(text) {toasts.push(text);} function closeWledModal() {}",
-        "function same(a, b) {if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(JSON.stringify(a));}",
-        *(_js_function(name) for name in ("configuredHosts", "wledIsPaused", "renderWledPower",
-                                          "serialiseWledMutation", "toggleWledPower", "toggleWledDevice")),
-        "async " + _js_function("freshWledDevices").removeprefix("async "),
-        "(async () => {await fetchWledStatus();", steps,
-        "})().catch(error => {console.error(error);process.exit(1);});",
+        "const assert = require('node:assert/strict');",
+        "const viewport = {clientWidth:1080}, SWIPE_COOLDOWN = 900, SWIPE_VERTICAL_RATIO = 0.55;",
+        "let lastSwipeAt = -Infinity;",
+        _js_function("swipeThreshold"),
+        _js_function("swipeStrength"),
+        "assert.equal(swipeStrength(-360, 5, 3800), 1);",
+        "assert.equal(swipeStrength(240, 160, 4000), 0);",
+        "assert.equal(swipeStrength(107, 0, 4000) < 1, true);",
+        "assert.equal(swipeStrength(2, 0, 4000), 0);",
+        "lastSwipeAt=4000;assert.equal(swipeStrength(200, 0, 4700), 0);",
     )))
+    assert "swipeStrength(dx, dy, performance.now())" in INDEX
+    assert "if (swipeStrength(dx, dy, now) === 1)" in INDEX
+    assert "SWIPE_MAX_TIME" not in INDEX
+    assert "SWIPE_MIN_VELOCITY" not in INDEX
 
 
-def test_disabling_wled_keeps_every_light_and_can_be_undone():
-    _run_wled("""
-        await toggleWledPower();
-        same(pushes[0], {devices:tuned,enabled:false});
-        same(wledPower.textContent, 'Enable WLED');
-        await toggleWledPower();
-        same(pushes[1], {devices:tuned,enabled:true});
-        same(wledPower.textContent, 'Disable WLED');
-    """)
+def test_shelf_launch_needs_both_ends_on_the_same_visible_face_without_dragging():
+    _run_node("\n".join((
+        "const assert = require('node:assert/strict');",
+        "const face = {}, other = {}, document = {elementFromPoint(x,y) {",
+        "  return {closest() {return y > 710 ? null : x > 720 ? other : face;}}; }};",
+        _js_function("touchedSleeve"),
+        _js_function("crateTap"),
+        "const tap = (x,y,p={},q={}) => !!crateTap({startX:x,startY:y,face,...p},{clientX:x,clientY:y,...q});",
+        "assert(tap(690,590));assert(!tap(540,720));assert(!tap(540,590,{face:other}));",
+        "assert(!tap(540,475,{}, {clientY:705}));assert(!tap(540,475,{moved:true}));",
+        "assert(!tap(540,475,{face:null}));",
+    )))
+    assert "if (shelfLaunch || !item) return" in INDEX
+    assert "if (item.playable === false)" in _js_function("launchItem")
 
 
-def test_wled_list_edits_keep_paused_lights_off_and_never_guess_the_list():
-    _run_wled("""
-        server.enabled = false;
-        await toggleWledDevice({host:'a'}, false);
-        same(pushes[0], {devices:[tuned[1]],enabled:false});
-        await toggleWledDevice({host:'b'}, false);
-        await toggleWledDevice({host:'c',name:'c'}, true);
-        same(pushes[2].enabled, true);
-        reachable = false;
-        await toggleWledDevice({host:'d'}, true);
-        await toggleWledPower();
-        same(pushes.length, 3);same(toasts.slice(-2), ['offline','offline']);
-    """)
+def test_playback_confirmation_requires_receiver_evidence_and_same_listener():
+    _run_node("\n".join((
+        "const assert = require('node:assert/strict');",
+        "const album={uri:'spotify:album:new'}, list={uri:'spotify:playlist:p'};",
+        "const old={trackId:'a', trackUri:'spotify:track:a', albumId:'old', isPlaying:true,",
+        "  playbackKey:'a', position:5000,progressMs:5000,lastUpdate:100,profileRevision:3};",
+        "const state={...old,lastUpdate:110};",
+        _js_function("playbackMatches"),
+        "assert(!playbackMatches(album,null,old,true));",
+        "assert(!playbackMatches(list,null,old,true));",
+        "assert(!playbackMatches(list,null,{...old,albumId:''},true),'late album metadata does not imply a playlist switch');",
+        "state.albumId='new';state.playbackKey='b';state.trackUri='spotify:track:b';",
+        "assert(playbackMatches(album,null,old,false));",
+        "assert(!playbackMatches(album,'spotify:track:a',old,true));",
+        "assert(playbackMatches(list,null,old,false));",
+        "state.stale=true;assert(!playbackMatches(album,null,old,true));",
+        "state.stale=false;state.isPlaying=false;assert(!playbackMatches(album,null,old,true));",
+        "state.isPlaying=true;state.lastUpdate=100;assert(!playbackMatches(album,null,old,true));",
+        "const PLAY_TIMEOUT_MS=10000;let crateProfileRevision=3, polls=0, time=0;",
+        "const performance={now:()=>time}, setTimeout = callback=>{time+=100;callback();};",
+        "function poll() {polls++;}",
+        "async " + _js_function("confirmPlayback"),
+        "(async()=>{",
+        "  const options={item:album,prior:old,confirmed:false};",
+        "  assert.equal(await confirmPlayback(options),false);assert.equal(polls,10);",
+        "  state.lastUpdate=120;assert(await confirmPlayback(options));",
+        "  crateProfileRevision++;assert(!await confirmPlayback(options));",
+        "  assert.equal(polls,10);",
+        "})().catch(error=>{console.error(error);process.exit(1);});",
+    )))
+    assert "fetch(" not in _js_function("confirmPlayback")
+    assert "shelfLaunchedAt" not in INDEX
+
+
+def test_track_change_only_moves_the_highlight_within_an_album():
+    refresh = _js_function("refreshTracklist")
+    assert "tlLoadedAlbum === tlViewKey()) tlUpdateHighlight()" in refresh
+    assert "loadTlShelf()" in refresh
+    assert "scrollTop" not in _js_function("tlUpdateHighlight")
+    assert "if (!state.isPlaying && !state.isBuffering && state.trackId)" in INDEX
 
 
 def test_kiosk_pages_always_offer_a_way_back_to_the_player():
@@ -661,7 +719,7 @@ _PLATTER = "\n".join((
     "let spinTarget = 1, spinSpeed = 1, spinStartSpeed = 1, spinStartTime = 0, returningToZero = false;",
     "let cruise = null, frameProbeUntil = 0;function endCruise() {}",
     "let currentAngle = 200, browseStartAngle = 0, browseTargetAngle = 0, browseTimer = null;",
-    "function scheduleAnimation() {} function updateShelf() {} function armBrowseTimeout() {}",
+    "function scheduleAnimation() {} function updateShelf() {} function armBrowseTimeout() {} function setCrateMenu() {}",
     "const list = {add(){},remove(){}}, viewport = {classList:list}, shelf = {classList:list};",
     "const state = {trackId:'t',isPlaying:true,isBuffering:false,stale:false,browsing:false};",
 ))
@@ -862,6 +920,7 @@ def test_one_skip_press_never_flips_the_record_twice():
         "if (pendingManualDirection) throw new Error('a second flip is queued');",
         "skip = requestSkip('next');startRecordFlip('next');pendingManualDirection = null;answer(true);await skip;",
         "if (flips.join() !== 'previous,next') throw new Error(flips.join());",
+        "skip = requestSkip('next');answer('unconfirmed');if (await skip) throw new Error('unconfirmed skip reported success');",
         "skip = requestSkip('next');answer(false);await skip;",
         "if (pendingManualDirection || flips.length !== 2) throw new Error('a refused skip must not flip');",
         "})().catch(error => {console.error(error);process.exit(1);});",
@@ -870,7 +929,7 @@ def test_one_skip_press_never_flips_the_record_twice():
 
 def test_background_refresh_keeps_the_record_someone_is_looking_at():
     _run_node("\n".join((
-        "const CRATE_SPACING = 100;let crateDrag = null, crateRebuildPending = false, crateSection = 'a', builtCrateSection = 'a';",
+        "const CRATE_SPACING = 100;let crateDrag = null, shelfLaunch = null, crateRebuildPending = false, crateSection = 'a', builtCrateSection = 'a';",
         "let crateScroll = 200, crateTarget = 200, builds = 0;const item = uri => ({uri});",
         "let crateItems = ['x','y','z'].map(item), crateCards = [1,1,1], crateData = {sections:[{id:'a',items:['x','y','z'].map(item)}]};",
         "function stableSectionKey(s) {return s.id;} function crateFocusedIndex() {return Math.round(crateScroll / 100);} function layoutCrate() {}",
@@ -880,4 +939,30 @@ def test_background_refresh_keeps_the_record_someone_is_looking_at():
         "crateData.sections[0].items = ['new','x','y','z'].map(item);crateDrag = {};rebuildCrateInPlace();",
         "if (builds || !crateRebuildPending) throw new Error('rebuilt under a finger');",
         "crateDrag = null;rebuildCrateInPlace();if (crateScroll !== 300) throw new Error('lost the focused record');",
+    )))
+
+
+def test_shelf_wraps_without_spinning_through_the_middle_or_duplicating_pairs():
+    _run_node("\n".join((
+        "const assert = require('node:assert/strict');",
+        "const CRATE_SPACING=333;let crateItems=['a','b','c','d','e'], crateScroll=0;",
+        *(_js_function(name) for name in ("crateMaxScroll", "snapCrate", "crateFocusedIndex", "crateDistance")),
+        "assert.equal(crateDistance(4),-333);assert.equal(crateDistance(1),333);",
+        "crateScroll=snapCrate(-305);assert.equal(crateFocusedIndex(),4);",
+        "assert.equal(crateDistance(0),333);",
+        "crateScroll=snapCrate(1640);assert.equal(crateFocusedIndex(),0);",
+        "crateItems=['a','b'];assert.equal(snapCrate(-500),0);assert.equal(snapCrate(800),333);",
+    )))
+
+
+def test_unconfirmed_seek_keeps_receiver_time_and_reports_to_open_controls():
+    _run_node("\n".join((
+        "const assert = require('node:assert/strict');",
+        "const state={playbackKey:'a',progressMs:750},utilityPanelOpen=true;",
+        "const status={textContent:''}, $=id=>id==='controls-modal'?{hidden:false}:status;",
+        "const setTimeout=()=>1,clearTimeout=()=>{},poll=()=>{};",
+        "const fetch=async()=>({ok:true,status:202});",
+        _js_function("showPlayerNotice"),"async " + _js_function("commitSeek"),
+        "(async()=>{await commitSeek(90000);assert.equal(state.progressMs,750);assert.match(status.textContent,/not confirmed/);",
+        "})().catch(error=>{console.error(error);process.exit(1);});",
     )))

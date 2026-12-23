@@ -1,0 +1,15 @@
+/* One palette for the 1080px glass and companion pages. No live filters. */
+:root {
+  --panel-gold: #e9bf84;
+  --panel-ink: #faf6ee;
+  --panel-muted: #c0bcb6;
+  --panel-line: rgba(255,255,255,.16);
+  --panel-base: #121311;
+  --panel-surface: #262520;
+  --panel-bg: radial-gradient(ellipse at 46% 30%, #382d21a3, transparent 56%),
+              linear-gradient(140deg,#20201e,#111211 68%,#191918);
+  --panel-btn: 64px;
+}
+.panel-icon { display: block; flex: none; width: 28px; height: 28px; pointer-events: none; }
+:where(button, a, input, summary):focus-visible { outline: 3px solid var(--panel-gold); outline-offset: 3px; }
+:where(button, a, summary) { -webkit-tap-highlight-color: transparent; }

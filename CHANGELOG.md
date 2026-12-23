@@ -8,6 +8,15 @@ numbers, so audit remediation is recorded under `Unreleased`.
 
 ### Changed
 
+- The round display now shares a Library, Tracks and Controls menu. The
+  new shelf, search, album details and Settings screens use the same header
+  positions and touch targets. See the [play-test guide](docs/DISPLAY_PLAYTEST.md).
+- Playback waits for receiver feedback. The idle shelf ignores gaps and vertical
+  drags, hidden arrows wake first and a stray tap no longer jumps volume.
+- Settings groups People, Lights and Device. Pairing cannot replace a household
+  library with a guest link, and conflicting lighting saves preserve the draft.
+- Vinyl removal includes confirmation and a short Undo window.
+
 - Steady playback now spins the record on the graphics chip instead of redrawing
   it from the page 60 times a second, so it stays smooth when the page is busy
   and leaves the Pi's processor much less to do. The page still draws starts,

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+from html import escape
 import json
 import os
 from pathlib import Path
@@ -118,7 +119,7 @@ def mock_playback_state():
         "is_buffering": mode == "buffering",
         "progress_ms": min(244000, 52000 + elapsed if playing else 52000),
         "device": {"volume_percent": volume, "name": "Pi Display"},
-        "source": "mock",
+        "source": {"backend": "mock"},
         "item": item,
         # The kiosk gates the record crate on this signal — without it the
         # shelf degrades to the no-receiver prompt even though the fixture
@@ -284,7 +285,58 @@ MOCK_EXTRA_ALBUMS = [
     ("Long Way Home", "The Test Pressings"),
     ("Hidden Gardens", "Juniper Club"),
     ("The Last Tram", "Northbound Quartet"),
+    ("Early Morning", "Mira Sol"),
+    ("Long Distance", "The Test Pressings"),
+    ("Five Corners", "Juniper Club"),
+    ("Movements", "Northbound Quartet"),
+    ("Perfect Stranger", "Velvet District"),
 ]
+
+
+@server.app.route("/static/mock-sleeve/<int:number>.svg")
+def mock_sleeve(number):
+    """Distinct local sleeves make a wrong tap or stale image easy to see."""
+    if number < len(MOCK_EXTRA_ALBUMS):
+        title, artist = MOCK_EXTRA_ALBUMS[number]
+    elif 100 <= number < 100 + len(MOCK_MADE_FOR_YOU):
+        title = MOCK_MADE_FOR_YOU[number - 100]["title"]
+        artist = "Made for you"
+    elif number == 202:
+        title, artist = "B-Side Stories", "The Test Pressings"
+    elif number == 207:
+        title, artist = "The Blue Room", "Local Browser Band"
+    else:
+        return "", 404
+    paper, ink, spot = [
+        ("#ecdcba", "#173f49", "#db5626"), ("#c5472f", "#ffe5bc", "#f9aa66"),
+        ("#bdaec9", "#312540", "#e9bb8a"), ("#152739", "#cadfdf", "#678aa6"),
+        ("#324d4b", "#f6ce8e", "#9fba9a"), ("#f7b663", "#4f2133", "#cc492a"),
+    ][number % 6]
+    if number % 3 == 0:
+        drawing = f'<circle cx="200" cy="232" r="96" fill="{spot}"/>' + (
+            f'<path fill="{ink}" d="M0 202Q200 346 400 205V400H0Z"/>'
+        ) + "".join(
+            f'<rect x="{130 + n * 3}" y="{278 + n * 8}" width="{140 - n * 7}" height="3" fill="{paper}"/>'
+            for n in range(15)
+        )
+    elif number % 3 == 1:
+        drawing = f'<circle cx="330" cy="211" r="128" fill="{spot}"/>' + "".join(
+            f'<ellipse cx="{110 + i * 10}" cy="267" rx="89" ry="150" fill="none" stroke="{ink}" '
+            f'stroke-width="5" transform="rotate({i * 6 - 25} 200 250)"/>' for i in range(14)
+        )
+    else:
+        drawing = f'<circle cx="200" cy="241" r="115" fill="{spot}"/>' + "".join(
+            f'<path d="M-50 {333 + k * 14}Q160 {254 + k * 19} 180 {189 + k * 16}T430 {58 + k * 20}" '
+            f'stroke="{ink}" stroke-width="9" fill="none"/>' for k in range(10)
+        )
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400" '
+        f'font-family="Helvetica,Arial,sans-serif" fill="{ink}">'
+        f'<rect width="400" height="400" fill="{paper}"/>{drawing}'
+        f'<text x="22" y="55" font-size="{min(50, 645 // len(title))}" font-weight="bold" letter-spacing="-1">{escape(title)}</text>'
+        f'<text x="24" y="86" font-size="16" letter-spacing="2">{escape(artist.upper())}</text></svg>'
+    )
+    return svg, 200, {"Content-Type": "image/svg+xml"}
 
 
 def mock_extra_albums(start, end):
@@ -293,8 +345,8 @@ def mock_extra_albums(start, end):
             "id": f"extra-{index}",
             "title": title,
             "subtitle": artist,
-            "uri": f"spotify:album:mock-extra-{index}",
-            "image": "/static/mock-album.svg" if index % 2 else "/static/mock-album-b.svg",
+            "uri": f"spotify:album:{index + 100:022d}",
+            "image": f"/static/mock-sleeve/{index}.svg",
             "accent": "#dc7945" if index % 2 else "#4c7fbd",
         }
         for index, (title, artist) in enumerate(MOCK_EXTRA_ALBUMS)
@@ -304,17 +356,14 @@ def mock_extra_albums(start, end):
 
 if os.environ.get("MOCK_VINYLS_CATALOG") != "1":
     MOCK_VINYLS.write_text(json.dumps({
-        "version": 1, "title": "Vinyls", "albums": [
-            {**item, "uri": f"spotify:album:{index + 100:022d}"}
-            for index, item in enumerate(mock_extra_albums(0, 8))
-        ],
+        "version": 1, "title": "Vinyls", "albums": mock_extra_albums(0, 8),
     }, indent=2), encoding="utf-8")
 
 # These are ordinary account-scoped playlist cards, not guessed production IDs.
 MOCK_MADE_FOR_YOU = [
     {"id": f"made-for-you-{index}", "uri": f"spotify:playlist:{index + 900:022d}",
      "title": title, "subtitle": subtitle, "type": "playlist", "source": "made_for_you",
-     "quick_kind": kind, "image": "/static/mock-album.svg" if index % 2 else "/static/mock-album-b.svg",
+     "quick_kind": kind, "image": f"/static/mock-sleeve/{100 + index}.svg",
      "accent": "#dc7945" if index % 2 else "#4c7fbd"}
     for index, (title, subtitle, kind) in enumerate([
         ("Discover Weekly", "Fresh finds for Mock listener", "discover_weekly"),
@@ -347,15 +396,15 @@ server.crate_payload = lambda context=None: {
             {"id": "recent-a", "title": "Copper Sunrise", "subtitle": "The Test Pressings", "uri": "spotify:album:mock-copper", "image": "/static/mock-album.svg", "accent": "#dc7945"},
         ]},
         {"id": "deeper", "title": "Deeper cuts", "items": [
-            {"id": "deeper-a", "title": "B-Side Stories", "subtitle": "The Test Pressings", "uri": "spotify:album:mock-bside", "image": "/static/mock-album-b.svg", "accent": "#4c7fbd"},
-            {"id": "deeper-b", "title": "The Blue Room", "subtitle": "Local Browser Band", "uri": "spotify:album:mock-blue", "image": "/static/mock-album-b.svg", "accent": "#4c7fbd"},
+            {"id": "deeper-a", "title": "B-Side Stories", "subtitle": "The Test Pressings", "uri": f"spotify:album:{202:022d}", "image": "/static/mock-sleeve/202.svg", "accent": "#324d4b"},
+            {"id": "deeper-b", "title": "The Blue Room", "subtitle": "Local Browser Band", "uri": f"spotify:album:{207:022d}", "image": "/static/mock-sleeve/207.svg", "accent": "#152739"},
         ] + mock_extra_albums(12, len(MOCK_EXTRA_ALBUMS))},
         {"id": "house", "title": "House picks", "items": [
             {"id": "house-a", "title": "The Listening Room", "subtitle": "Records for right now", "uri": "spotify:playlist:mock-house", "image": "/static/mock-album.svg", "accent": "#dc7945"},
         ]},
     ]
 }
-server.idle_launcher_payload = lambda include_private=True: {
+server.idle_launcher_payload = lambda include_private=True, account_id=None, profile_epoch=None: {
     "title": "Choose a record",
     "playlists": next(section["items"] for section in server.crate_payload()["sections"] if section["id"] == "vinyls"),
 }
@@ -439,6 +488,7 @@ server.play_uri_local = mock_play_uri
 
 for track_id, line in (
     ("mock-track-a", "Midnight geometry turns"),
+    ("mock-1", "The first song starts"),
     ("mock-track-b", "Copper light arrives"),
     ("mock-track-noart", "No sleeve, no stale art"),
     ("mock-track-badart", "A failed sleeve stays neutral"),
