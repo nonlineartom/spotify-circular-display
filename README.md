@@ -54,6 +54,10 @@ the last account that authorized the display.
 
 ## Controls
 
+During playback the menu, arrows, times and next lyric hide after eight
+seconds without interaction. Tap the open artwork to bring them back.
+The centre tap, swipes and multi-touch gestures keep working throughout.
+
 | Input | Action |
 |---|---|
 | Library | Browse sleeves and playlists, search and inspect a record |

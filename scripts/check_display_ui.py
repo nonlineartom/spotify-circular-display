@@ -87,10 +87,53 @@ def exercise(page, mock, base, capture):
     def inventory():
         return json.loads(mock.MOCK_VINYLS.read_text())["albums"]
 
+    def two_lines(route):
+        route.fulfill(json={"syncedLyrics": "[00:00]Until the lights turn green\n[02:00]We can hear the city breathe"})
+
+    page.route("**/api/lyrics?*", two_lines)
     open_display("playing")
+    expect(loc("#lyric-next")).to_be_visible()
     capture("player")
+    assert page.evaluate("""() => {
+        const box = id => document.getElementById(id).getBoundingClientRect();
+        const nav = document.getElementById("display-nav");
+        const surfaces = document.querySelectorAll("#pill, #lyrics-wrap, .skip-btn svg");
+        return [...surfaces].every(el => {
+            const style = getComputedStyle(el);
+            return style.filter === "none" && style.backdropFilter === "none" &&
+                style.backgroundColor.startsWith("rgba(") && style.opacity === "1";
+        }) && getComputedStyle(nav).backgroundColor === "rgba(0, 0, 0, 0)" &&
+            Math.abs(box("pill").bottom - box("display-nav").bottom) < 1;
+    }"""), "Glass should be translucent without a live filter or a second tint under the dock"
+    for button in ("#pause-btn", "#skip-prev", "#skip-next", "#open-records", "#open-tracks", "#open-controls"):
+        hit_test(button)
+    assert page.evaluate("""() => {
+        const spindle = document.getElementById("spindle").getBoundingClientRect();
+        const pause = document.getElementById("pause-btn");
+        const x = spindle.x + spindle.width / 2, y = spindle.y + spindle.height / 2;
+        const disc = document.getElementById("platter").getBoundingClientRect();
+        return Math.hypot(x - 540, y - 540) < 1 && document.elementFromPoint(540, 540) === pause &&
+            disc.x === 0 && disc.y === 0 && disc.width === 1080 && disc.height === 1080;
+    }"""), "The record and playback target must stay centred at the original scale"
     expect(loc("#viewport.controls-idle")).to_have_count(1, timeout=12000)
     expect(loc("#skip-next")).to_have_css("opacity", "0")
+    for selector in ("#display-nav", "#time-row", "#lyric-next"):
+        expect(loc(selector)).to_be_hidden()
+    expect(loc("#lyric-current")).to_be_visible()
+    assert page.evaluate("""() => {
+        const lyric = document.querySelector("#lyrics-wrap").getBoundingClientRect();
+        const title = document.querySelector("#pill").getBoundingClientRect();
+        return lyric.bottom < 200 && title.top > 850 &&
+            lyric.width * lyric.height + title.width * title.height < Math.PI * 540 ** 2 * .1;
+    }"""), "The sample captions should stay near the rim and cover under 10% of the disc"
+    capture("listening")
+    page.touchscreen.tap(540, 920)  # Hidden Tracks button should only wake the dock.
+    expect(loc("#display-nav")).to_be_visible()
+    expect(loc("#time-row")).to_be_visible()
+    expect(loc("#tracklist")).to_be_hidden()
+    expect(loc("#lyric-next")).to_be_visible()
+    page.unroute("**/api/lyrics?*", two_lines)
+    expect(loc("#viewport.controls-idle")).to_have_count(1, timeout=12000)
     page.touchscreen.tap(1000, 420)
     wait(350)
     assert "/api/control/next" not in writes, writes
@@ -264,6 +307,56 @@ def exercise(page, mock, base, capture):
     assert writes.count("/api/control/previous") == 1, writes
     assert not errors, errors
     print("Passed idle touch geometry, pending state, retry, offline recovery and swipe directions")
+
+    # A long line on a pale sleeve must leave the whole 45 RPM label clear.
+    line = ("Out beyond the last stop on the railway, the afternoon light turns "
+            "all the windows to gold and the boats drift slowly out of view")
+    lyrics = "[00:10]" + line + "".join(f"\n[01:{i:02d}]Coming up" for i in range(60))
+    page.route("**/api/lyrics?*", lambda r: r.fulfill(json={"syncedLyrics": lyrics}))
+
+    def single(route):
+        response = route.fetch()
+        data = response.json()
+        data["display_rpm"] = 45
+        data["item"]["album"]["images"] = [{"url": "/static/test-white.svg"}]
+        route.fulfill(response=response, json=data)
+
+    page.route("**/api/now-playing", single)
+    page.route("**/static/test-white.svg", lambda r: r.fulfill(
+        content_type="image/svg+xml",
+        body='<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1080">'
+             '<rect width="1080" height="1080" fill="white"/></svg>'))
+    open_display("paused")
+    expect(loc("#viewport.single #lyric-current")).to_have_text(line)
+    expect(loc("#lyrics-wrap .lyric-line")).to_have_count(2)
+    assert page.evaluate("""() => {
+        const lyric = document.getElementById("lyric-current");
+        const box = id => document.getElementById(id).getBoundingClientRect();
+        const ring = box("progress-ring-canvas");
+        const dock = box("display-nav");
+        const fadersClear = ["vol-backing", "bright-backing"].every(id => {
+            const halfStroke = parseFloat(getComputedStyle(document.getElementById(id)).strokeWidth) / 2;
+            return box(id).left - halfStroke > dock.right || box(id).right + halfStroke < dock.left;
+        });
+        return fadersClear && lyric.scrollHeight <= lyric.clientHeight && lyric.scrollWidth <= lyric.clientWidth &&
+            box("lyrics-wrap").bottom < ring.top && ring.bottom < box("pill").top &&
+            box("time-row").bottom < dock.top;
+    }"""), "Long lyrics, pressing, track and navigation must fit without overlap"
+    capture("long-lyric")
+    light_opacity = loc("#viewport").evaluate("el => Number(el.style.getPropertyValue('--glass-opacity'))")
+    assert 0 < light_opacity < 1
+    page.route("**/static/test-white.svg", lambda r: r.fulfill(
+        content_type="image/svg+xml",
+        body='<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1080">'
+             '<rect width="1080" height="1080" fill="white"/><rect width="540" height="1080"/></svg>'))
+    page.route("**/api/lyrics?*", lambda r: r.fulfill(json={"syncedLyrics": ""}))
+    open_display("paused")
+    expect(loc("#lyrics-status")).to_contain_text("No synced lyrics")
+    expect(loc("#lyrics-wrap")).to_be_hidden()
+    mixed_opacity = loc("#viewport").evaluate("el => Number(el.style.getPropertyValue('--glass-opacity'))")
+    assert light_opacity < mixed_opacity < 1, "High-contrast artwork needs a denser tint"
+    assert not errors, errors
+    print("Passed 45 RPM player, long lyrics and missing lyrics")
 
 
 def main():

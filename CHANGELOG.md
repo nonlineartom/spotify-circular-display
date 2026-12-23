@@ -8,6 +8,14 @@ numbers, so audit remediation is recorded under `Unreleased`.
 
 ### Changed
 
+- The full-size record shows through compact glass captions near the rim.
+  Their tint follows the sleeve colours and gets denser for high-contrast
+  covers. The Pi sets it once when each cover loads.
+- After eight seconds of playback without a touch, the arrows, menu, times
+  and next lyric hide.
+  Tap the artwork to bring them back. The centre still plays or pauses.
+- The Pi lays out at most two lyric cues and skips clock and time-bar updates
+  while the controls are hidden. The progress ring stays on the label.
 - The round display now shares a Library, Tracks and Controls menu. The
   new shelf, search, album details and Settings screens use the same header
   positions and touch targets. See the [play-test guide](docs/DISPLAY_PLAYTEST.md).

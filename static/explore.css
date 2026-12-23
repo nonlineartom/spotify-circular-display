@@ -15,7 +15,21 @@
 .music-dock .panel-icon { width:42px; height:42px; }
 .music-dock button:active,.music-round:active,.utility-modal button:not(:disabled):active { opacity:.72; }
 #display-nav { z-index:48; }
-#display-nav button { color:var(--panel-ink); text-shadow:0 1px 5px #000; }
+#display-nav button { color:var(--panel-ink); }
+#display-nav .panel-icon { color:var(--player-accent, var(--panel-gold)); }
+/* Compact player dock. The shelf and open music menus retain their full row. */
+#viewport.playing:not(.browsing) #display-nav {
+  left:240px; top:auto; bottom:var(--dock-bottom); width:600px; height:var(--dock-height);
+  border:0; text-shadow:0 1px 2px #0006;
+}
+#viewport.playing:not(.browsing) #display-nav::before {
+  content:""; position:absolute; top:0; inset-inline:36px; height:1px; background:var(--panel-line);
+}
+#viewport.playing:not(.browsing) #display-nav button {
+  flex-direction:row; gap:12px; font-size:22px; color:white; text-shadow:inherit;
+}
+#viewport.playing:not(.browsing) #display-nav .panel-icon { width:32px; height:32px; }
+#viewport.controls-idle #display-nav { visibility:hidden; }
 #viewport:not(.playing) .music-dock [data-music="tracks"] { display:none; }
 #viewport.dimmed #display-nav,#viewport.tracklisting #display-nav,
 #viewport.utility-open #display-nav,#viewport.modal-open #display-nav { visibility:hidden; }

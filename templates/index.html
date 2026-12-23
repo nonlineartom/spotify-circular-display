@@ -22,8 +22,6 @@
     --label-radius: 96px;
     --ring-radius: 90px;
     --spindle-radius: 14px;
-    --pill-w: 610px;
-    --pill-r: 18px;
 
     /* ── Motion tokens ── */
     --dur-fast: 0.22s;
@@ -33,7 +31,7 @@
     --ease-pop: cubic-bezier(0.16, 1, 0.3, 1);
 
     /* ── Surface + radius tokens ── */
-    --surface-chip: rgba(15, 15, 17, 0.86);
+    --surface-chip: var(--panel-base);
     --hairline: rgba(255, 255, 255, 0.10);
     --r-pill: 999px;
     --r-panel: 24px;
@@ -96,62 +94,37 @@
     touch-action: none;
   }
 
-  #viewport::before,
-  #viewport::after {
-    content: '';
-    position: absolute;
-    left: 0; right: 0;
-    z-index: 18;
-    pointer-events: none;
-    opacity: 1;
-    visibility: visible;
-    transition: opacity 0.35s ease;
+  /* The record moves behind the glass. Paint the tint and its bevel on
+     the stationary controls so spinning requires no live blur or extra art. */
+  #viewport {
+    --dock-height: 78px;
+    --dock-bottom: 118px;
+    --glass-base: rgba(15, 15, 24, var(--glass-opacity, .69));
+    --glass-surface:
+      radial-gradient(ellipse 72% 150% at top left, rgba(var(--backdrop-primary), .56), transparent),
+      radial-gradient(ellipse 68% 150% at bottom right, rgba(var(--backdrop-secondary), .5), transparent),
+      var(--glass-base);
+    --glass-edge:
+      inset 0 0 0 1px #ffffff38,
+      inset 2px 2px 1px #ffffff70,
+      inset -1px -1.5px 1px #ffffff40,
+      inset 0 0 12px #ffffff27,
+      0 2px 4px #0b052224;
   }
-
-  #viewport.playing::before,
-  #viewport.playing::after {
-    opacity: 0;
-    visibility: hidden;
+  #viewport.playing {
+    --player-accent: color-mix(in srgb, var(--ui-accent) 44%, white);
   }
-
-  #viewport::before {
-    top: 0;
-    height: 44%;
-    background:
-      radial-gradient(ellipse at 50% 12%, rgba(0,0,0,0.56) 0%, rgba(0,0,0,0.30) 38%, rgba(0,0,0,0) 76%),
-      linear-gradient(to bottom, rgba(0,0,0,0.34), rgba(0,0,0,0));
+  #pill, #lyrics-wrap, .skip-btn svg, #lyrics-status, #gesture-chip, #vol-label, #bright-label {
+    background: var(--glass-surface);
+    box-shadow: var(--glass-edge);
+    text-shadow: 0 1px 2px #0006;
   }
-
-  #viewport::after {
-    bottom: 0;
-    height: 35%;
-    background:
-      radial-gradient(ellipse at 50% 92%, rgba(0,0,0,0.68) 0%, rgba(0,0,0,0.42) 44%, rgba(0,0,0,0) 82%),
-      linear-gradient(to top, rgba(0,0,0,0.38), rgba(0,0,0,0));
+  #pill, #lyrics-wrap {
+    --panel-ink: #fff;
+    --panel-muted: #f5f4f2;
   }
-
-  /* ── Outer rim depth shadow (static, on top of everything) ── */
-  #rim-shadow {
-    position: absolute;
-    inset: 0;
-    border-radius: 50%;
-    z-index: 40;
-    pointer-events: none;
-    /* Multi-layered inset shadow for realistic depth */
-    box-shadow:
-      /* Outer bevel — dark ring at very edge */
-      inset 0 0 0 3px rgba(0,0,0,0.5),
-      /* Top highlight — subtle light catch */
-      inset 0 4px 8px rgba(255,255,255,0.08),
-      /* Bottom shadow — depth underneath */
-      inset 0 -6px 16px rgba(0,0,0,0.6),
-      /* Soft wide inner vignette */
-      inset 0 0 60px rgba(0,0,0,0.4),
-      /* Tighter vignette near edge */
-      inset 0 0 120px rgba(0,0,0,0.15),
-      /* Outer glow/shadow on the desk */
-      0 4px 20px rgba(0,0,0,0.8),
-      0 0 40px rgba(0,0,0,0.3);
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+    #viewport { --glass-base: #11121c; }
   }
 
   /* ── Platter — the player layer that minimizes away (iOS-style) ── */
@@ -367,22 +340,27 @@
     height: calc(((var(--ring-radius) * 2) + 40px) * 1.24);
   }
 
-  /* One static wash keeps type and dock legible over any rotating artwork. */
-  #viewport.playing #static-layer::before,
+  /* The shelf has a fixed edge below its covers. The playing record
+     stays full size with just the text and controls over the artwork. */
   #shelf::after {
     content: "";
     position: absolute;
-    inset: 48% 0 0;
-    background: linear-gradient(transparent, rgba(12,13,12,.86) 35%, #10110ff7 62%);
+    inset: 619px 0 0;
+    z-index: 2;
+    background: var(--panel-base);
+    clip-path: path("M0 0 Q540 136 1080 0 V461 H0 Z");
     pointer-events: none;
   }
-  #shelf::after { z-index: 2; }
 
+  /* One piece of glass behind the title and dock avoids a double tint
+     at the join. The transparent dock keeps its own touch targets. */
   #pill {
     position: absolute;
-    top: 683px;
+    bottom: var(--dock-bottom);
     left: 50%;
-    width: 690px;
+    width: 600px;
+    padding: 14px 20px calc(12px + var(--dock-height));
+    border-radius: 40px;
     transform: translate(-50%, 8px);
     text-align: center;
     opacity: 0;
@@ -397,21 +375,20 @@
     transition: opacity 0.2s, transform 0.25s ease;
   }
   #pill-track {
-    font-size: 46px;
+    font-size: 36px;
     font-weight: 600;
     line-height: 1.18;
     letter-spacing: -.03em;
   }
 
-  /* Overflowing titles: right edge-fade instead of an ellipsis, plus ONE
-     gentle marquee pass on track change (transform-only), then settle. */
-  #pill-track .pt-inner { display: inline-block; }
-  #pill-track.overflowing {
-    text-overflow: clip;
-    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 46px), transparent 100%);
-    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 46px), transparent 100%);
+  /* Long titles get one transform-only pass, then a stable ellipsis. */
+  #pill-track .pt-inner {
+    display: block;
+    text-overflow: ellipsis;
+    overflow: hidden;
   }
   #pill-track.overflowing .pt-inner {
+    width: max-content;
     animation: pill-marq 9s ease-in-out 1.6s 1;
   }
   @keyframes pill-marq {
@@ -422,10 +399,10 @@
   }
 
   #pill-artist {
-    font-size: 27px;
-    font-weight: 450;
-    line-height: 1.3;
-    margin-top: 5px;
+    font-size: 24px;
+    font-weight: 500;
+    line-height: 1.25;
+    margin-top: 2px;
     color: var(--panel-muted);
   }
 
@@ -441,8 +418,7 @@
   }
 
   #time-row {
-    width: 590px;
-    margin: 14px auto 0;
+    margin: 10px auto 0;
     display: grid;
     grid-template-columns: minmax(82px, max-content) 1fr minmax(82px, max-content);
     align-items: center;
@@ -455,7 +431,19 @@
   /* Reserve this band for just one message. The title, controls and dock
      never move when a connection or buffering notice comes and goes. */
   #viewport.has-status #time-row { visibility: hidden; }
-  #viewport.has-status.playing:not(.browsing) .player-status { top: 786px; padding: 6px 14px; }
+  #viewport.has-status.playing:not(.browsing) .player-status {
+    top: 838px;
+    max-width: 560px;
+    height: 44px;
+    line-height: 1.14;
+    align-items: center;
+    background: none;
+    border: 0;
+    padding: 0;
+    letter-spacing: 0;
+    color: white;
+    text-shadow: 0 1px 2px #0006;
+  }
   #viewport.utility-open .player-status, #viewport.tracklisting .player-status { display: none; }
 
   #time-elapsed {
@@ -467,7 +455,7 @@
   }
 
   #time-bar {
-    height: 5px;
+    height: 6px;
     overflow: hidden;
     border-radius: 999px;
     background: #ffffff38;
@@ -476,10 +464,23 @@
     height: 100%;
     transform-origin: 0 50%;
     transform: scaleX(0);
-    background: var(--panel-gold);
+    background: var(--player-accent, var(--panel-gold));
     border-radius: inherit;
     transition: transform 0.38s linear;
   }
+
+  /* Between touches the progress ring stays on the spindle. The compact
+     caption hugs the text and leaves the grooves visible on both sides. */
+  #viewport.controls-idle #pill {
+    bottom: 104px;
+    width: max-content;
+    max-width: 600px;
+    padding-block: 10px;
+    border-radius: 34px;
+  }
+  #viewport.controls-idle #time-row,
+  #viewport.controls-idle #lyric-next,
+  #viewport.controls-idle #lyrics-wrap:has(#lyric-current:empty) { display: none; }
 
   /* ── Playback controls ── */
   .skip-btn {
@@ -495,20 +496,8 @@
     justify-content: center;
     pointer-events: auto;
     opacity: 0;
-    transition: opacity var(--dur-fast) ease, transform var(--dur-fast) ease, filter var(--dur-fast) ease;
+    transition: opacity var(--dur-fast) ease, transform var(--dur-fast) ease;
     -webkit-tap-highlight-color: transparent;
-  }
-  /* Swipe feedback is an arc of light hugging the rim (same language as the
-     volume HUD) — the radial gradient's centre sits at the SCREEN centre, so
-     the lit band at radius ~470-540px follows the bezel's curve. */
-  .skip-btn::before {
-    content: '';
-    position: absolute;
-    top: -60px; bottom: -60px;
-    left: 0; right: 0;
-    opacity: calc(var(--swipe-strength) * 0.78);
-    transition: opacity var(--dur-fast) ease;
-    pointer-events: none;
   }
   .skip-btn.visible { opacity: 1; }
   /* Quiet chrome: after 8s without a touch the arrows retire; any touch
@@ -517,32 +506,22 @@
   .skip-btn.visible.dragging {
     opacity: calc(0.28 + var(--swipe-strength) * 0.62);
     transform: translateY(-50%) scale(calc(1 + var(--swipe-strength) * 0.08));
-    filter: drop-shadow(0 0 calc(18px + var(--swipe-strength) * 18px) rgba(255,255,255,0.18));
+  }
+  .skip-btn.dragging svg, .skip-btn.confirm svg {
+    fill: var(--player-accent);
+    border-color: currentColor;
   }
   .skip-btn.confirm {
     animation: edge-confirm 360ms ease-out;
   }
   .skip-btn:active { opacity: 0.78; }
-  #skip-prev { left: 0; }
-  #skip-next { right: 0; }
-  #skip-prev::before {
-    /* screen centre is 540px right of this element's left edge */
-    background: radial-gradient(circle at 540px 50%,
-      rgba(0,0,0,0) 465px, rgba(255,255,255,0.30) 508px,
-      rgba(255,255,255,0.10) 530px, rgba(0,0,0,0) 542px);
-  }
-  #skip-next::before {
-    /* screen centre is 368px left of this element's left edge */
-    background: radial-gradient(circle at -368px 50%,
-      rgba(0,0,0,0) 465px, rgba(255,255,255,0.30) 508px,
-      rgba(255,255,255,0.10) 530px, rgba(0,0,0,0) 542px);
-  }
+  /* Leave the edge hit areas in place, with the icons inside the faders. */
+  #skip-prev { left: 0; padding-left: 60px; }
+  #skip-next { right: 0; padding-right: 60px; }
   .skip-btn svg {
     width: 94px; height: 94px;
     border-radius: 50%;
-    padding: 23px;
-    background: #141312ca;
-    border: 1px solid #ffffff42;
+    padding: 24px;
     fill: var(--panel-ink);
   }
   .skip-btn:focus-visible { outline: none; }
@@ -551,7 +530,7 @@
     position: absolute;
     top: 50%; left: 50%;
     transform: translate(-50%, -50%);
-    width: 190px; height: 190px;
+    width: 208px; height: 208px;
     border-radius: 50%;
     z-index: 26;
     pointer-events: auto;
@@ -564,65 +543,56 @@
     -webkit-tap-highlight-color: transparent;
   }
 
-  /* ── Lyrics overlay (top half, frosted glass) ── */
+  #viewport.single #pause-btn { width: 240px; height: 240px; }
+
+  /* Size the backing to the current words. Short lines leave the rest
+     of the sleeve clear, and no lyric leaves no backing at all. */
   #lyrics-wrap {
+    display: none;
     position: absolute;
-    top: 34px;
+    top: 108px;
     left: 50%;
     transform: translateX(-50%);
-    width: 720px;
-    height: 360px;
-    padding: 0 52px;
-    z-index: 28;
-    pointer-events: none;
-    overflow: hidden;
-    opacity: 0;
-    visibility: hidden;
-    content-visibility: hidden;
-    transition: opacity 0.6s;
-    /* The static shade extends beyond the longest line. It protects white
-       lettering when a bright patch of an otherwise dark cover rotates in. */
-    background: radial-gradient(ellipse 51% 68%, #070806ca 0 58%, transparent 100%);
-    mask-image: linear-gradient(transparent, black 23% 77%, transparent);
-  }
-  #lyrics-wrap.visible {
-    opacity: 1;
-    visibility: visible;
-    content-visibility: visible;
-  }
-
-  #lyrics-inner {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    /* A touch of overshoot as the column glides to the next line */
-    transition: transform 0.55s cubic-bezier(0.3, 1.18, 0.35, 1);
-  }
-
-  /* Measure these once per track. Emphasis never reflows the lyric column. */
-  .lyric-line {
-    font-size: 28px;
-    font-weight: 500;
-    line-height: 1.28;
+    width: max-content;
+    max-width: 600px;
+    padding: 10px 20px;
+    border-radius: 31px;
     text-align: center;
-    padding: 9px 0;
-    color: rgba(255,255,255,.72);
-    transform: scale(.91);
-    transition: color .25s, transform .25s ease;
-    text-shadow: 0 1px 4px #000c;
+    flex-direction: column;
+    gap: 5px;
+  }
+  #lyrics-wrap.visible { display: flex; }
+  #lyrics-wrap .lyric-line:empty { display: none; }
+  #lyric-current {
+    color: var(--panel-ink);
+    font-size: 30px;
+    font-weight: 600;
+    letter-spacing: -.02em;
+    line-height: 1.22;
+    text-wrap: balance;
     overflow-wrap: anywhere;
-    max-width: 500px;
+    /* A malformed timestamp can contain a whole verse or even a song. */
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 8;
+    overflow: hidden;
   }
-  .lyric-line.active {
-    color: #fff;
-    transform: scale(1.1);
+  #lyric-next {
+    color: var(--panel-muted);
+    font-size: 24px;
+    font-weight: 500;
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
   }
-  .lyric-line.past { color: rgba(255,255,255,.65); }
 
   @keyframes edge-confirm {
-    0% { opacity: 0.98; filter: drop-shadow(0 0 32px rgba(255,255,255,0.25)); }
-    100% { opacity: 0.22; filter: drop-shadow(0 0 0 rgba(255,255,255,0)); }
+    from { opacity: .98; }
+    to { opacity: .22; }
   }
 
   @keyframes metadata-in {
@@ -647,25 +617,13 @@
     transform: scale(1.12);
     transition: opacity var(--dur-slow) ease, visibility var(--dur-slow), transform var(--dur-slow) ease;
   }
-  /* Depth veil — pushes whatever record is on the platter back in z so the
-     crate reads as the front layer */
-  #shelf::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    z-index: 0;
-    background: radial-gradient(circle at 50% 56%,
-      rgba(0,0,0,0.62) 0%, rgba(0,0,0,0.44) 52%, rgba(0,0,0,0.28) 100%);
-  }
-
-  /* Album-coloured mesh on the existing aura surface. Its opaque base keeps
-     the crate calm even when the record underneath has bright artwork. */
+  /* A solid fallback for reduced motion and low-memory kiosks. */
   #crate-aura {
     position: absolute;
     inset: 0;
     z-index: 1;
     pointer-events: none;
-    background: var(--record-backdrop);
+    background: #282a2b;
   }
   #viewport.dimmed * { animation-play-state: paused !important; }
   #shelf.visible {
@@ -693,7 +651,7 @@
     min-width: 130px;
     min-height: 66px;
     border-radius: var(--r-pill);
-    background: #1314118f;
+    background: var(--panel-base);
     color: var(--panel-ink);
     font-size: 24px;
     font-weight: 500;
@@ -747,9 +705,7 @@
     background-position: center;
     background-color: #1b1b20;
     border-left: 3px solid #ffffff36;
-    box-shadow:
-      0 18px 36px rgba(0,0,0,0.6),
-      inset 0 1px 0 rgba(255,255,255,0.10);
+    box-shadow: inset 0 1px 0 #ffffff26;
     /* NO blanket will-change: on the 1GB Pi, promoting all ~50 sleeves cost
        ~19MB of GPU layers for cards that are parked off-screen. layoutCrate
        promotes only the visible window per-card. */
@@ -757,37 +713,29 @@
     backface-visibility: hidden;
   }
   .crate-card.focused {
-    box-shadow:
-      0 26px 52px rgba(0,0,0,0.7),
-      0 0 36px rgba(255,255,255,0.06),
-      inset 0 1px 0 rgba(255,255,255,0.16);
+    box-shadow: inset 0 1px 0 #ffffff38, 0 5px 0 #0003;
   }
 
   /* Weather caption for the idle backdrop: what it is showing, kept quiet in
      the band between the bezel and the section chips. */
   #weather-caption {
     position: absolute;
-    top: 140px;
+    top: 119px;
     left: 50%;
     transform: translateX(-50%);
-    width: 640px;
+    width: max-content;
+    max-width: 608px;
+    padding: 14px 24px;
+    border-radius: 18px;
+    background: var(--panel-base);
     text-align: center;
     pointer-events: none;
     z-index: 5;
     opacity: 0;
     transition: opacity 0.6s ease;
-    text-shadow: 0 1px 10px rgba(0,0,0,0.55);
     font-variant-numeric: tabular-nums;
   }
   #weather-caption.visible { opacity: 1; }
-  /* A soft local shade so the text holds up over bright cloud. */
-  #weather-caption::before {
-    content: "";
-    position: absolute;
-    inset: -28px -70px;
-    z-index: -1;
-    background: radial-gradient(ellipse at 50% 50%, rgba(5,8,16,0.42), rgba(5,8,16,0) 70%);
-  }
   #weather-caption .wc-head {
     font-size: 21px;
     font-weight: 600;
@@ -827,7 +775,6 @@
     font-size: 22px;
     font-weight: 450;
     color: #e1ded7;
-    text-shadow: 0 1px 5px #000;
   }
   #crate-play-label { color: var(--panel-gold); font-weight: 600; }
   #crate-play-label:not(:empty) + span:not(:empty)::before { content: "   ·   "; }
@@ -838,7 +785,7 @@
     position: absolute;
     /* The band above the section chips: the round edge is wide enough here
        for an address, and the navigation buttons own the bottom. */
-    top: 104px;
+    top: 98px;
     left: 50%;
     transform: translateX(-50%) translateY(8px);
     width: 600px;
@@ -852,9 +799,11 @@
     visibility: hidden;
     pointer-events: none;
     color: var(--panel-ink);
-    text-shadow: 0 1px 4px #000;
+    padding: 8px 14px;
+    border-radius: 18px;
+    background: var(--panel-base);
     font-size: 18px;
-    line-height: 1.35;
+    line-height: 1.23;
     text-align: center;
     transition: opacity var(--dur-med) ease, transform var(--dur-med) ease,
       visibility var(--dur-med);
@@ -910,26 +859,18 @@
     inset: 0;
     width: 100%; height: 100%;
   }
-  /* Arc fill takes the record's accent; the knob stays a white thumb with an
-     accent halo so it keeps contrast over any artwork. */
-  #vol-fill,
-  #bright-fill {
-    stroke: var(--ui-accent);
-  }
-  #vol-knob,
-  #bright-knob {
-    filter: drop-shadow(0 0 10px rgba(var(--ui-accent-rgb), 0.55));
-  }
+  /* Hard-edged faders keep the scale legible over light artwork. */
+  #vol-fill, #bright-fill { stroke: var(--player-accent, var(--panel-gold)); }
+  #vol-knob, #bright-knob { stroke: var(--panel-base); stroke-width: 3px; }
   #vol-label,
   #bright-label {
     position: absolute;
-    top: 50%;
+    top: 620px;
     transform: translateY(-50%);
     padding: 7px 16px;
     font-size: 26px;
     font-weight: 500;
     font-variant-numeric: tabular-nums;
-    text-shadow: 0 2px 12px rgba(0,0,0,0.7);
   }
   #vol-label { right: 152px; }
   #bright-label { left: 152px; }
@@ -1042,7 +983,7 @@
   /* ── Gesture chip — transient twist-seek readout ── */
   #gesture-chip {
     position: absolute;
-    top: 132px;
+    top: 316px;
     left: 50%;
     transform: translateX(-50%) translateY(-8px);
     z-index: 45;
@@ -1136,9 +1077,10 @@
     text-align: center;
   }
   #light-prompt:not([hidden]) { display: flex; gap: 10px; }
-  #light-prompt :is(a, button) { background: #151514ef; pointer-events: auto; }
+  #light-prompt :is(a, button) { background: var(--panel-base); pointer-events: auto; }
   #light-prompt button { width: 64px; height: 64px; }
   #viewport.has-status #light-prompt, #viewport.utility-open #light-prompt { display: none; }
+  .player-status { display: grid; }
   .player-status, #lyrics-status { pointer-events: none; }
   .player-status:not(.visible), #lyrics-status:not(.visible) { display: none; }
   #viewport.browsing .player-status { top: 745px; }
@@ -1163,6 +1105,10 @@
     pointer-events: none;
   }
 
+  #viewport.quality-low {
+    --glass-surface: var(--glass-base);
+    --glass-edge: inset 0 0 0 1px #ffffff66;
+  }
   #viewport.quality-low #sheen,
   #viewport.quality-low #crate-reflection { display: none !important; }
 
@@ -1209,11 +1155,12 @@
 	  <div id="static-layer">
     <!-- Lyrics -->
     <div id="lyrics-wrap">
-      <div id="lyrics-inner"></div>
+      <div id="lyric-current" class="lyric-line active"></div>
+      <div id="lyric-next" class="lyric-line"></div>
     </div>
     <div id="lyrics-status" class="chip" role="status" aria-live="polite"></div>
 
-    <!-- Player pill -->
+    <!-- Track information -->
     <div id="pill">
       <div role="status" aria-live="polite" aria-atomic="true">
         <div id="pill-track"></div>
@@ -1238,12 +1185,9 @@
 	    <button type="button" id="pause-btn" aria-label="Play" disabled></button>
 	  </div>
 
-	  <!-- Outer rim depth shadow — creates 3D recessed look -->
-	  <div id="rim-shadow"></div>
-
   <!-- Record Shelf — the crate: riffle through records, tap to put one on -->
   <div id="shelf">
-    <!-- Crate aura — one static accent-tinted radial field (no animation) -->
+    <!-- Idle forecast, with a solid fallback -->
     <div id="crate-aura" aria-hidden="true"><div id="idle-backdrop"></div></div>
     <div id="crate-chips" role="group" aria-label="Record shelf sections"></div>
     <div id="crate-more" role="group" aria-label="More sections" hidden></div>
@@ -1266,13 +1210,7 @@
   <!-- Volume HUD — arc fader hugging the right rim -->
   <div id="volume-hud" role="status" aria-live="polite" aria-label="Volume">
     <svg viewBox="0 0 1080 1080" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <filter id="vol-blur" x="-30%" y="-30%" width="160%" height="160%">
-          <feGaussianBlur stdDeviation="11"/>
-        </filter>
-      </defs>
-      <!-- dark backing band so the arc reads over bright album art -->
-      <path id="vol-backing" fill="none" stroke="rgba(0,0,0,0.55)" stroke-width="60" stroke-linecap="round" filter="url(#vol-blur)"/>
+      <path id="vol-backing" fill="none" stroke="var(--panel-base)" stroke-width="42" stroke-linecap="round"/>
       <path id="vol-track" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="12" stroke-linecap="round"/>
       <path id="vol-fill" fill="none" stroke="rgba(255,255,255,0.92)" stroke-width="12" stroke-linecap="round"/>
       <circle id="vol-knob" r="14" fill="#fff"/>
@@ -1283,12 +1221,7 @@
   <!-- Backlight HUD — three-finger fader mirrored on the left rim -->
   <div id="brightness-hud" role="status" aria-live="polite" aria-label="Display brightness">
     <svg viewBox="0 0 1080 1080" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <filter id="bright-blur" x="-30%" y="-30%" width="160%" height="160%">
-          <feGaussianBlur stdDeviation="11"/>
-        </filter>
-      </defs>
-      <path id="bright-backing" fill="none" stroke="rgba(0,0,0,0.55)" stroke-width="60" stroke-linecap="round" filter="url(#bright-blur)"/>
+      <path id="bright-backing" fill="none" stroke="var(--panel-base)" stroke-width="42" stroke-linecap="round"/>
       <path id="bright-track" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="12" stroke-linecap="round"/>
       <path id="bright-fill" fill="none" stroke="rgba(255,255,255,0.92)" stroke-width="12" stroke-linecap="round"/>
       <circle id="bright-knob" r="14" fill="#fff"/>
@@ -1403,7 +1336,8 @@
   const progressCanvas = $("progress-ring-canvas");
   const progressCtx = progressCanvas.getContext("2d");
   const lyricsWrap = $("lyrics-wrap");
-  const lyricsInner = $("lyrics-inner");
+  const lyricCurrent = $("lyric-current");
+  const lyricNext = $("lyric-next");
   const lyricsStatus = $("lyrics-status");
   const skipPrev   = $("skip-prev");
   const skipNext   = $("skip-next");
@@ -1476,7 +1410,7 @@
   // URL param, e.g. /?dim=30 dims after 30 seconds.
   const DIM_DELAY = (parseInt(new URLSearchParams(location.search).get("dim"), 10) || 5 * 60) * 1000;
 
-  // Quiet chrome: skip arrows retire after this long without a touch.
+  // Leave just the captions and record after this long without a touch.
   const CONTROLS_IDLE_MS = 8000;
   const LOCAL_DISPLAY = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
   const UTILITY_IDLE_MS = 3 * 60 * 1000;
@@ -1551,7 +1485,6 @@
 
   // Lyrics state
   let lyricsLines = [];      // [{time: ms, text: ""}, ...]
-  const lyricLinePool = [];  // recycled .lyric-line divs — never torn down per track
   let lyricsTrackId = null;
   let currentLyricIdx = -1;
   let lyricsStatusTimer = null;
@@ -1896,6 +1829,11 @@
 
   function noteActivity() {
     lastInteractionAt = performance.now();
+    // Make the dock available before the browser handles a Tab press.
+    if (viewport.classList.contains("controls-idle")) {
+      viewport.classList.remove("controls-idle");
+      lastProgressDraw = 0; // Refresh the revealed clock on the next frame.
+    }
     if (state.browsing) armBrowseTimeout();
     if (state.tracklisting) armTlTimeout();
     scheduleAnimation(true);
@@ -1932,9 +1870,11 @@
     // Use the artwork's real hues, with bounded brightness so text stays
     // readable. A missing/failed cover resets to a quiet listening-room mesh.
     const colors = pal ? [pal.accent, pal.secondary || pal.base, pal.base] : null;
-    const key = colors ? colors.join("|") : "neutral";
+    const opacity = pal?.glassOpacity ?? .69;
+    const key = colors ? [opacity, ...colors].join("|") : "neutral";
     if (key === backdropPaletteKey) return;
     backdropPaletteKey = key;
+    viewport.style.setProperty("--glass-opacity", opacity);
     const values = colors ? colors.map(color => {
       const [h, s, v] = rgbToHsv(...parseRgbStr(color));
       return parseRgbStr(hsvToCss(h, Math.min(0.7, s), Math.min(0.48, Math.max(0.24, v)))).join(", ");
@@ -2014,16 +1954,23 @@
           x.drawImage(img, 0, 0, 24, 24);
           const d = x.getImageData(0, 0, 24, 24).data;
           let best = null, bestScore = -1;
-          let rSum = 0, gSum = 0, bSum = 0, n = 0;
+          let rSum = 0, gSum = 0, bSum = 0, lumaSquares = 0, n = 0;
           // Weight each colour by chroma × value so punchy accents beat muddy
           // fills when picking the record's accent.
           for (let i = 0; i < d.length; i += 4) {
             const r = d[i], g = d[i + 1], b = d[i + 2];
             rSum += r; gSum += g; bSum += b; n++;
+            const luma = (r + 2 * g + b) / 4;
+            lumaSquares += luma * luma;
             const [h, s, v] = rgbToHsv(r, g, b);
             const score = s * v * (0.35 + 0.65 * Math.min(1, v * 1.4));
             if (score > bestScore) { bestScore = score; best = [h, s, v]; }
           }
+          // Strong light/dark patterns can flash through the lettering as
+          // the disc spins. Set the tint once from this same 24px sample.
+          const mean = (rSum + 2 * gSum + bSum) / (4 * n);
+          const contrast = Math.sqrt(Math.max(0, lumaSquares / n - mean * mean));
+          const glassOpacity = Math.min(.8, Math.max(.64, .5 + contrast / 300));
           const [ah, as, av] = rgbToHsv(rSum / n, gSum / n, bSum / n);
           // Prefer the punchiest accent; fall back to the average hue.
           const hue = (best && best[1] > 0.18) ? best[0] : ah;
@@ -2042,6 +1989,7 @@
             }
           }
           resolve({
+            glassOpacity,
             base: hsvToCss(hue, baseS, baseV),
             edge: hsvToCss(hue, Math.min(0.7, baseS * 1.15), baseV * 0.66),
             ink: baseV * (1 - baseS * 0.45) > 0.42 ? "#181208" : "#f3ecdc",
@@ -2220,75 +2168,49 @@
     }
   }
 
-  function renderLyricLines() {
-    // Recycle pooled line divs: grow the pool to fit, retext the rows in use
-    // and hide the rest — no innerHTML teardown/rebuild per track.
-    while (lyricLinePool.length < lyricsLines.length) {
-      const div = document.createElement("div");
-      div.className = "lyric-line";
-      lyricLinePool.push(div);
-      lyricsInner.appendChild(div);
-    }
-    for (let i = 0; i < lyricLinePool.length; i++) {
-      const div = lyricLinePool[i];
-      if (i < lyricsLines.length) {
-        div.textContent = lyricsLines[i].text;
-        div.style.fontSize = "";
-        div.classList.remove("active", "past");
-        div.hidden = false;
-      } else {
-        div.hidden = true;
-      }
-    }
-    lyricsWrap.classList.toggle("visible", lyricsLines.length > 0);
-    // Measure and update in separate passes so a long song cannot force a
-    // style recalculation per lyric. Four normal rows fit the opaque band.
-    const lines = lyricLinePool.slice(0, lyricsLines.length);
-    for (const size of [24, 20, 17]) {
-      const long = lines.filter(div => div.offsetHeight > 182);
-      if (!long.length) break;
-      for (const div of long) div.style.fontSize = size + "px";
-    }
+  // Keep just the audible line and one cue on the glass. A whole song of
+  // transformed text used to be laid out and scrolled behind a mask.
+  function setLyrics(lines) {
+    lyricsLines = lines;
     currentLyricIdx = -1;
-    // Open at the first line, not wherever the last song had scrolled to.
-    lyricsInner.style.transition = "none";
-    scrollLyricsTo(0);
-    void lyricsInner.offsetWidth;
-    lyricsInner.style.transition = "";
-    scheduleAnimation(true);
-  }
-
-  // Centre the whole rendered block, including padding. Transform emphasis
-  // preserves the measured midpoint even on a four-row line.
-  function scrollLyricsTo(idx) {
-    const line = lyricLinePool[idx];
-    if (!lyricsLines.length || !line) return;
-    const centre = line.offsetTop + line.offsetHeight / 2;
-    lyricsInner.style.transform = "translateY(" + (lyricsWrap.clientHeight / 2 - centre) + "px)";
+    lyricCurrent.textContent = "";
+    lyricNext.textContent = lines.length ? lines[0].text : "";
+    lyricsWrap.classList.toggle("visible", lines.length > 0);
+    if (lines.length) updateLyrics(performance.now());
   }
 
   function updateLyrics(nowMs) {
     if (!lyricsLines.length) return;
-
     let p = state.progressMs;
     if (state.isPlaying && !state.stale) p += nowMs - state.lastUpdate;
     p = Math.min(p, state.durationMs);
 
-    // Find current line
-    let idx = -1;
-    for (let i = lyricsLines.length - 1; i >= 0; i--) {
-      if (p >= lyricsLines[i].time) { idx = i; break; }
+    // Most wakes stay between the same two timestamps. On a seek, find
+    // the last timestamp at or before p (including repeated timestamps).
+    const here = lyricsLines[currentLyricIdx];
+    const next = lyricsLines[currentLyricIdx + 1];
+    if ((!here || here.time <= p) && (!next || next.time > p)) return;
+    let lo = 0, hi = lyricsLines.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (lyricsLines[mid].time <= p) lo = mid + 1;
+      else hi = mid;
     }
+    currentLyricIdx = lo - 1;
+    const text = currentLyricIdx < 0 ? "" : lyricsLines[currentLyricIdx].text;
+    lyricCurrent.textContent = text;
+    lyricNext.textContent = lyricsLines[lo] ? lyricsLines[lo].text : "";
 
-    if (idx === currentLyricIdx) return;
-    currentLyricIdx = idx;
-
-    for (let i = 0; i < lyricsLines.length; i++) {
-      lyricLinePool[i].classList.toggle("active", i === idx);
-      lyricLinePool[i].classList.toggle("past", i < idx);
+    // Fit exceptional verses only when they arrive. Ordinary lines never
+    // read layout. Give the active line all the room before shrinking it.
+    lyricCurrent.style.fontSize = "";
+    if (text.length > 32 && lyricCurrent.offsetHeight > 84) {
+      lyricNext.textContent = "";
+      for (const size of [27, 23, 20, 17]) {
+        if (lyricCurrent.offsetHeight <= 154) break;
+        lyricCurrent.style.fontSize = size + "px";
+      }
     }
-
-    scrollLyricsTo(Math.max(0, idx));
   }
 
   // ── Easing: cubic ease-in-out ──
@@ -2547,20 +2469,18 @@
     stageArtworkBundle(url, palette, epoch);
   }
 
-  // Title goes in as an inner span so overflow can edge-fade + take one
-  // marquee pass (transform-only) instead of truncating with an ellipsis.
   function setTrackTitle(name) {
-    pillTrack.innerHTML = "";
+    pillTrack.classList.remove("overflowing");
     const span = document.createElement("span");
     span.className = "pt-inner";
     span.textContent = name;
-    pillTrack.appendChild(span);
+    pillTrack.replaceChildren(span);
+    if (REDUCED_MOTION) return;
     const over = span.scrollWidth - pillTrack.clientWidth;
-    if (over > 8) {
+    if (over > 0) {
+      pillTrack.style.setProperty("--marq", `-${over}px`);
       pillTrack.classList.add("overflowing");
-      pillTrack.style.setProperty("--marq", `${-(over + 46)}px`);
-    } else {
-      pillTrack.classList.remove("overflowing");
+      span.addEventListener("animationend", () => pillTrack.classList.remove("overflowing"), {once: true});
     }
   }
 
@@ -2745,9 +2665,12 @@
     // --- Screen dim / wake — decided first so a dimmed screen can skip all
     // rendering. Dimming only happens when not playing and after genuine user
     // inactivity. Once dimmed, rAF is stopped entirely until a wake event. ---
-    viewport.classList.toggle("controls-idle",
-      !!state.trackId && now - lastInteractionAt > CONTROLS_IDLE_MS);
     const modalOpen = utilityPanelOpen || state.tracklisting || !!shelfLaunch;
+    viewport.classList.toggle("controls-idle",
+      state.isPlaying && !state.stale && !modalOpen && !state.browsing &&
+      now - lastInteractionAt > CONTROLS_IDLE_MS && !activePointers.size &&
+      !viewport.classList.contains("has-status") &&
+      !document.activeElement?.matches("#display-nav button:focus-visible"));
     if (platterRunning()) lastPlayingAt = now;
     const shouldDim = !platterRunning() && !modalOpen && now - lastAwakeAt() >= DIM_DELAY;
     if (shouldDim !== screenDimmed) setScreenDimmed(shouldDim);
@@ -2926,12 +2849,15 @@
     if (ringStaticKey !== uiAccentKey) renderRingStatic();
     ctx.drawImage(ringStaticCanvas, 0, 0);
 
-    if (pct <= 0) {
-      timeElapsed.textContent = fmt(p);
-      timeRemaining.textContent = "-" + fmt(state.durationMs - p);
-      timeFill.style.transform = "scaleX(0)";
-      return;
+    // Leave the clock and bar untouched when only the spindle ring is visible.
+    if (!viewport.classList.contains("controls-idle")) {
+      const elapsed = fmt(p);
+      const remaining = "-" + fmt(state.durationMs - p);
+      if (timeElapsed.textContent !== elapsed) timeElapsed.textContent = elapsed;
+      if (timeRemaining.textContent !== remaining) timeRemaining.textContent = remaining;
+      timeFill.style.transform = `scaleX(${pct.toFixed(4)})`;
     }
+    if (pct <= 0) return;
 
     // ── Progress arc with gradient ──
     const endAngle = startAngle + pct * Math.PI * 2;
@@ -3012,11 +2938,6 @@
       ctx.roundRect(cx + gap/2, cy - barH/2, barW, barH, 2);
       ctx.fill();
     }
-
-    // Time display
-    timeElapsed.textContent = fmt(p);
-    timeRemaining.textContent = "-" + fmt(state.durationMs - p);
-    timeFill.style.transform = `scaleX(${pct.toFixed(4)})`;
   }
 
   // ── Spin control ──
@@ -3436,7 +3357,8 @@
       const scale = 1 - .206 * Math.abs(t);
       el.style.transform =
         `translate3d(${x.toFixed(1)}px, ${y}px, 0) perspective(970px) rotateY(${(-17 * t).toFixed(2)}deg) scale(${scale.toFixed(3)})`;
-      el.style.opacity = String(Math.max(0, 1 - .22 * Math.abs(t) - Math.max(0, (ad - 420) / 200)));
+      // Keep the visible sleeves opaque across the edge of the shelf.
+      el.style.opacity = String(Math.min(1, (576 - ad) / 156));
       el.style.zIndex = String(200 - Math.round(ad / 10));
       el.classList.toggle("focused", i === focusIdx);
       el.setAttribute("aria-selected", i === focusIdx ? "true" : "false");
@@ -4357,7 +4279,8 @@
 
   // ── Volume HUD (two-finger vertical drag) ──
   const VOL_ARC_R = 505;
-  const VOL_A0 = -55, VOL_A1 = 55; // degrees on the right rim; -55 = top = 100%
+  // Keep the ends of both faders clear of the captions and dock.
+  const VOL_A0 = -48, VOL_A1 = 48; // top of the right arc is 100%
   let volHudTimer = null;
   let volSendTimer = null;
   let volPendingPct = null;
@@ -4438,7 +4361,7 @@
   // hardware-safe range (80% maximum while the display is on the Pi's 3A
   // supply), so this page never needs to know USB-current details.
   const BRIGHT_ARC_R = 505;
-  const BRIGHT_A0 = 125, BRIGHT_A1 = 235; // mirrored onto the left rim
+  const BRIGHT_A0 = 180 - VOL_A1, BRIGHT_A1 = 180 - VOL_A0; // mirrored onto the left rim
   const IDLE_BRIGHTNESS_PERCENT = 10;
   const BRIGHTNESS_RETRY_DELAYS_MS = [250, 750, 1500];
   let brightHudTimer = null;
@@ -4768,14 +4691,11 @@
       skipPrev.disabled = true;
       skipNext.disabled = true;
       pauseBtn.disabled = true;
-      lyricsLines = [];
+      setLyrics([]);
       lyricsTrackId = null;
-      currentLyricIdx = -1;
       if (lyricsLoadingTimer) clearTimeout(lyricsLoadingTimer);
       lyricsLoadingTimer = null;
       showLyricsStatus("", 0);
-      for (const div of lyricLinePool) div.hidden = true;
-      lyricsWrap.classList.remove("visible");
       setSingleMode(false);
       setSpinTarget(0);
       setPlayerMode(false);
@@ -4877,9 +4797,7 @@
       // Fetch lyrics for new track
       if (newKey !== lyricsTrackId) {
         lyricsTrackId = newKey;
-        lyricsLines = [];
-        lyricsWrap.classList.remove("visible");
-        currentLyricIdx = -1;
+        setLyrics([]);
         if (lyricsLoadingTimer) clearTimeout(lyricsLoadingTimer);
         showLyricsStatus("", 0);
         lyricsLoadingTimer = setTimeout(() => {
@@ -4897,8 +4815,8 @@
               }
               if (lyricsLoadingTimer) clearTimeout(lyricsLoadingTimer);
               lyricsLoadingTimer = null;
-              lyricsLines = result.lines;
-              renderLyricLines();
+              setLyrics(result.lines);
+              scheduleAnimation(true);
               showLyricsStatus(result.status, result.status ? 3500 : 0);
             }
           });
@@ -5177,7 +5095,7 @@
   // ── Swipe gestures (skip track) ──
   let swipeGesture = null;
   let lastSwipeAt = -Infinity;
-  let revealEdgePointer = null;
+  let revealControlsPointer = null;
   let suppressTapUntil = 0;
   const SWIPE_COOLDOWN = 900;
   const SWIPE_VERTICAL_RATIO = 0.55;
@@ -5186,8 +5104,8 @@
   // short suppression window so a completed multi-touch gesture cannot also
   // activate a sleeve, track row, shelf tab, or playback control beneath it.
   viewport.addEventListener("click", e => {
-    if (e.pointerId === revealEdgePointer && e.detail && e.target.closest(".skip-btn")) {
-      revealEdgePointer = null;
+    if (e.pointerId === revealControlsPointer && e.detail && e.target.closest(".skip-btn, #display-nav")) {
+      revealControlsPointer = null;
     } else if (performance.now() >= suppressTapUntil) return;
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -5493,11 +5411,11 @@
   }
 
   viewport.addEventListener("pointerdown", e => {
-    // Capture visibility before noteActivity wakes the arrows. Only consume
-    // the click from this contact, never a swipe, a key or the next tap.
+    // Chromium may send the subsequent click to a newly visible dock button.
+    // Guard just this contact so swipes, the centre and second taps still work.
     if (e.isPrimary) {
-      revealEdgePointer = viewport.classList.contains("controls-idle") &&
-        e.target.closest(".skip-btn:not(:focus-visible)") ? e.pointerId : null;
+      revealControlsPointer = viewport.classList.contains("controls-idle") &&
+        !e.target.closest(".skip-btn:focus-visible") ? e.pointerId : null;
     }
     noteActivity();
     if (e.target.closest("#light-prompt, .utility-modal, .music-dock")) return;

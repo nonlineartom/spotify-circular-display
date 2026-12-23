@@ -179,7 +179,7 @@ def test_three_finger_backlight_gesture_has_a_mirrored_radial_hud():
     assert hud.get("role") == "status"
     assert hud.get("aria-label") == "Display brightness"
     assert "#bright-label { left: 152px; }" in INDEX
-    assert "const BRIGHT_A0 = 125, BRIGHT_A1 = 235" in INDEX
+    assert "const BRIGHT_A0 = 180 - VOL_A1, BRIGHT_A1 = 180 - VOL_A0" in INDEX
     assert "BRIGHT_A0 + (pct / 100) * (BRIGHT_A1 - BRIGHT_A0)" in INDEX
     assert "brightArcPath(BRIGHT_A0, a)" in INDEX
 
@@ -260,6 +260,47 @@ def test_wake_landing_is_drained_until_every_contact_is_released():
 def test_lrc_fraction_is_normalized_to_milliseconds():
     assert '.padEnd(3, "0").slice(0, 3)' in INDEX
     assert "parseInt(m[3]) * 10" not in INDEX
+
+
+def test_lyric_cues_follow_seeks_without_rewriting_the_same_line():
+    _run_node("""
+      const assert = require('node:assert/strict');
+      const performance = {now: () => 0};
+      const state = {progressMs:0, lastUpdate:0, durationMs:7000, isPlaying:true};
+      let lyricsLines = [], currentLyricIdx = -1, visible, writes = 0;
+      const lyricsWrap = {classList:{toggle(name, value){visible=value;}}};
+      function cue() {
+        return {style:{}, set textContent(text){this.text = text; writes++;}};
+      }
+      const lyricCurrent = cue(), lyricNext = cue();
+      function check(current, next) {
+        assert.deepEqual([lyricCurrent.text, lyricNext.text], [current, next]);
+      }
+    """ + _js_function("setLyrics") + "\n" + _js_function("updateLyrics") + """
+      setLyrics([{time:500, text:"Intro"}, {time:2000, text:"First"},
+        {time:2000, text:"Second"}, {time:5500, text:"Outro"}]);
+      assert(visible);
+      check("", "Intro");
+      updateLyrics(500);
+      check("Intro", "First");
+      const before = writes;
+      updateLyrics(1999);
+      assert.equal(writes, before);
+      updateLyrics(2000);
+      check("Second", "Outro");
+      updateLyrics(6000);
+      check("Outro", "");
+      state.progressMs = 1000;
+      state.stale = true;
+      updateLyrics(6000);
+      check("Intro", "First");
+      state.progressMs = 0;
+      updateLyrics(6000);
+      check("", "Intro");
+      setLyrics([]);
+      assert(!visible);
+      check("", "");
+    """)
 
 
 def test_tracks_has_an_accessible_dialog_and_own_working_navigation():
