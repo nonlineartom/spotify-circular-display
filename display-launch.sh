@@ -102,7 +102,7 @@ if [ "$MODE" = "radio" ]; then
         --load-extension="$PROJECT_DIR/radio"
         --autoplay-policy=no-user-gesture-required
         --js-flags=--max-old-space-size=256
-        "${RADIO_URL}#radio-volume=${RADIO_VOLUME}"
+        "${RADIO_URL}#radio-volume=${RADIO_VOLUME}&radio-port=${DISPLAY_PORT}"
     )
 else
     MODE_ARGS=(--incognito --js-flags=--max-old-space-size=192 "$SPOTIFY_DISPLAY_URL")

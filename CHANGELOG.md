@@ -16,6 +16,8 @@ numbers, so audit remediation is recorded under `Unreleased`.
   Setup installs `spotify-radio.service` alongside the kiosk.
   Playlists longer than the 50 songs Suno first lists are loaded in full before
   playing, so the station does not drift into other people's music.
+  Change playlist, on the radio screen, lists the signed-in person's Suno
+  playlists and keeps the one they tap.
 
 ### Changed
 

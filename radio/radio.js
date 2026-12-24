@@ -5,6 +5,7 @@
   const extensionPage = location.protocol === "chrome-extension:";
   const onSuno = location.hostname === "suno.com";
   const PLAYLIST = /^\/playlist\/[0-9a-f-]{36}\/?$/;
+  const CHOOSER = "/me/playlists";
 
   // The launcher passes the volume in the fragment. The tab's session storage
   // remembers the station while a sign-in visits other Suno pages.
@@ -13,6 +14,7 @@
   if (onSuno && launch.has("radio-volume") && PLAYLIST.test(location.pathname)) {
     store.setItem("radio-station", location.pathname);
     store.setItem("radio-volume", launch.get("radio-volume"));
+    store.setItem("radio-port", launch.get("radio-port"));
   }
   const station = store && store.getItem("radio-station");
   const onAir = Boolean(station) && location.pathname === station;
@@ -61,7 +63,14 @@
     #volume { position:absolute; left:360px; top:862px; width:360px; display:flex; align-items:center; justify-content:space-between; }
     #volume button { width:80px; height:72px; font-size:38px; }
     .pill { min-height:68px; padding:0 34px; border:1px solid #ffffff55; background:#1b1a22e6; color:#faf6ee; font-weight:600; }
-    #sign-in { position:absolute; left:50%; top:946px; transform:translateX(-50%); min-height:60px; font-size:21px; white-space:nowrap; }
+    #list { position:absolute; left:190px; top:222px; width:700px; height:650px; overflow-y:auto; touch-action:pan-y;
+      scrollbar-width:none; }
+    #list button { display:flex; align-items:center; gap:26px; width:100%; min-height:112px; padding:12px 22px;
+      border-radius:22px; text-align:left; font-size:28px; font-weight:600; }
+    #list button[aria-current] { background:#e9bf8426; color:#f3d3a4; }
+    #list img, #list i { flex:none; width:88px; height:88px; border-radius:12px; object-fit:cover; background:#ffffff1a; }
+    #list span { overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+    :is(#sign-in,#change) { position:absolute; left:50%; top:946px; transform:translateX(-50%); min-height:60px; font-size:21px; white-space:nowrap; }
     #retry { position:absolute; left:50%; top:760px; transform:translateX(-50%); }
     #back { position:fixed; z-index:2147483647; left:244px; top:128px; color:#faf6ee; font:600 22px Montserrat,sans-serif; }
     #screen.waiting #copy { top:470px; }
@@ -95,6 +104,8 @@
       </div>
       <button id="retry" class="pill" hidden>Try again</button>
       <button id="sign-in" class="pill" hidden>Sign in to Suno</button>
+      <button id="change" class="pill" hidden>Change playlist</button>
+      <div id="list" hidden></div>
     </div>
     <button id="back" class="pill" hidden>Back to the radio</button>
     <button id="exit" aria-label="Leave Interdimensional Radio">${icon("close")}</button>`;
@@ -114,12 +125,74 @@
     return;
   }
 
+  // Suno's own list of the person's playlists, redrawn for the round screen.
+  function choosePlaylist() {
+    $("screen").hidden = false;
+    root.querySelector("h1").hidden = true;
+    setText("title", "Finding your playlists…");
+    const opened = Date.now();
+    let drawn = "", saving = false;
+    function choose(path) {
+      if (saving) return;
+      saving = true;
+      $("list").hidden = true;
+      setText("title", "Tuning in…");
+      setText("note", "");
+      chrome.runtime.sendMessage({ playlist: `https://suno.com${path}`, port: store.getItem("radio-port") }, (saved) => {
+        if (chrome.runtime.lastError || !saved) {
+          saving = false;
+          $("list").hidden = false;
+          setText("title", "");
+          $("back").textContent = "Not saved. Go back";
+          return;
+        }
+        store.setItem("radio-station", path);
+        location.assign(path);
+      });
+    }
+    setInterval(() => {
+      attach();
+      const found = new Map();
+      for (const link of document.querySelectorAll('a[href*="/playlist/"]')) {
+        const path = link.pathname.replace(/\/$/, "");
+        if (!PLAYLIST.test(path)) continue;
+        const entry = found.get(path) || { name: "", image: "" };
+        entry.name = entry.name || link.textContent.trim();
+        const image = link.querySelector("img");
+        entry.image = entry.image || (image ? image.src : "");
+        found.set(path, entry);
+      }
+      for (const [path, entry] of found) if (!entry.name) found.delete(path);
+      if (!found.size) {
+        if (Date.now() - opened > 30000) setText("title", "No playlists found");
+        return;
+      }
+      const key = JSON.stringify([...found]);
+      if (key === drawn || saving) return;
+      drawn = key;
+      setText("title", "");
+      $("list").replaceChildren(...[...found].map(([path, { name, image }]) => {
+        const button = document.createElement("button");
+        const art = document.createElement(image ? "img" : "i");
+        const label = document.createElement("span");
+        if (image) { art.src = image; art.alt = ""; }
+        label.textContent = name;
+        button.append(art, label);
+        if (path === station) button.setAttribute("aria-current", "true");
+        button.addEventListener("click", () => choose(path));
+        return button;
+      }));
+      $("list").hidden = false;
+    }, 500);
+  }
+
   if (!onAir) {
     // Sign-in and anything else: the page itself, plus the way out.
     if (station) {
       $("back").hidden = false;
       $("back").addEventListener("click", () => location.assign(station));
     }
+    if (station && location.pathname === CHOOSER) return choosePlaylist();
     const wasSignedIn = signedIn();
     setInterval(() => {
       attach();
@@ -218,6 +291,7 @@
     $("screen").classList.toggle("waiting", !heard || lost);
     $("retry").hidden = !lost;
     $("sign-in").hidden = signedIn();
+    $("change").hidden = !signedIn();
     if (lost) {
       setText("title", "No signal");
       setText("note", "Suno isn’t playing.");
@@ -256,6 +330,7 @@
   $("louder").addEventListener("click", () => stepVolume(5));
   $("retry").addEventListener("click", () => location.reload());
   $("sign-in").addEventListener("click", () => location.assign("/sign-in"));
+  $("change").addEventListener("click", () => location.assign(CHOOSER));
   // Suno sets its own volume when a song loads; correct it before it is heard.
   for (const event of ["volumechange", "loadedmetadata", "play"]) document.addEventListener(event, applyVolume, true);
   setInterval(tick, 500);

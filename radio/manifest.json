@@ -3,7 +3,9 @@
   "name": "Interdimensional Radio",
   "version": "1.0",
   "description": "Round now-playing screen and exit button for Suno on the Pi display.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoGDmL5PBF1ugEaOUDn8uPXNwh/tCIBTg+R9Cg/CQ05gQq3LioIeeFh7wxzvg7jwt2f6zKJ+zbmxGiv/29MuoeNltWPMDdG2+SyaKwZFqC2QNrUfMcj8T4hGU+iXozSVO6X9ZonLn21rJ9b+60it0giyHrm64enGg8001dMLjJYPX3kQq54YD9QKyIyd69cLJsFJnvVR3kOJ6lZ0DJTeWyK9nvXXIaB4G3D8MUFmyuX4Jr9nCb1+qPnp4xkysAho8fNYMZ0H+M37dysP1biPdtytw9PXFvU06/BlF1UbMMaX7vls89rMgkXgVQqeuQ6vieydqorykk2rJi4d8n531ZwIDAQAB",
   "permissions": ["webNavigation"],
+  "host_permissions": ["http://127.0.0.1/*"],
   "background": { "service_worker": "background.js" },
   "content_scripts": [
     { "matches": ["https://*/*"], "js": ["radio.js"], "run_at": "document_start" }

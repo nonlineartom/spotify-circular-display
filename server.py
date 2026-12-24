@@ -3671,11 +3671,14 @@ def secure_request_boundary():
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         # Browsers provide at least one of these signals. CLI/system clients
         # without browser headers remain backwards compatible on the LAN.
-        if request.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
-            return jsonify({"error": "Cross-site request rejected"}), 403
         origin = request.headers.get("Origin")
+        # The radio's extension saves the playlist chosen on its screen. Its
+        # origin is fixed by the key in radio/manifest.json.
+        from_radio = origin == RADIO_EXTENSION_ORIGIN and request.path == "/api/radio/playlist"
+        if not from_radio and request.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
+            return jsonify({"error": "Cross-site request rejected"}), 403
         referer = request.headers.get("Referer")
-        if origin and not _same_origin(origin):
+        if origin and not from_radio and not _same_origin(origin):
             return jsonify({"error": "Origin mismatch"}), 403
         if not origin and referer and not _same_origin(referer):
             return jsonify({"error": "Referer mismatch"}), 403
@@ -4625,6 +4628,7 @@ def control_volume():
 # The radio is Suno in its own Chromium. Its user service conflicts with the
 # kiosk's, so starting it closes this display and closing it brings this back.
 RADIO_SERVICE = "spotify-radio.service"
+RADIO_EXTENSION_ORIGIN = "chrome-extension://acbplehgpcnffclejnhphfkffgpeaoic"
 _RADIO_PLAYLIST = re.compile(r"https://suno\.com/playlist/[0-9a-f-]{36}")
 _radio_interrupted_spotify = threading.Event()
 
@@ -4688,6 +4692,18 @@ def radio_start():
             _player_command("resume")
         return jsonify({"error": "The radio did not start"}), 503
     return jsonify({"status": "starting"}), 202
+
+
+@app.post("/api/radio/playlist")
+def radio_playlist():
+    """Keep the playlist chosen on the radio screen for next time."""
+    if not _backlight_request_is_trusted_local():
+        return jsonify({"error": "The radio is only available on the display"}), 403
+    url = (_request_json_object() or {}).get("playlist_url")
+    if not isinstance(url, str) or not _RADIO_PLAYLIST.fullmatch(url):
+        return jsonify({"error": "That is not a Suno playlist"}), 400
+    update_config(lambda config: config.setdefault("radio", {}).update(playlist_url=url))
+    return jsonify({"status": "ok"})
 
 
 @app.post("/api/radio/finished")

@@ -1,5 +1,7 @@
 """Interdimensional Radio: who may start it, and what happens to Spotify."""
 
+import base64
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -82,6 +84,33 @@ def test_the_button_and_start_need_a_suno_playlist(radio, url):
     radio["url"] = url
     assert b'id="controls-radio"' not in client.get("/").data
     assert client.post("/api/radio/start").status_code == 409
+
+
+def test_a_playlist_chosen_on_the_radio_is_kept(radio, monkeypatch):
+    saved = {"wled": {"enabled": True}}
+    monkeypatch.setattr(server, "update_config", lambda change: change(saved))
+    client = server.app.test_client()
+    path, body = "/api/radio/playlist", {"playlist_url": PLAYLIST}
+    extension = {"Origin": server.RADIO_EXTENSION_ORIGIN, "Sec-Fetch-Site": "cross-site"}
+    assert client.post(path, json=body, headers=extension).status_code == 200
+    assert saved == {"wled": {"enabled": True}, "radio": {"playlist_url": PLAYLIST}}
+
+    saved.clear()
+    for origin in ("https://suno.com", "chrome-extension://" + "a" * 32, "null"):
+        assert client.post(path, json=body, headers={"Origin": origin}).status_code == 403
+    assert client.post(path, json=body, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.post("/api/radio/start", headers=extension).status_code == 403
+    assert client.post(path, json=body, environ_base={"REMOTE_ADDR": "192.168.1.9"}).status_code == 403
+    for wrong in ({}, [], {"playlist_url": 7}, {"playlist_url": PLAYLIST + "?new"}, {"playlist_url": "https://example.com/"}):
+        assert client.post(path, json=wrong).status_code == 400
+    assert saved == {}
+
+
+def test_the_server_trusts_exactly_the_shipped_extension():
+    key = json.loads((ROOT / "radio/manifest.json").read_text())["key"]
+    digest = hashlib.sha256(base64.b64decode(key)).hexdigest()[:32]
+    identifier = "".join(chr(ord("a") + int(digit, 16)) for digit in digest)
+    assert server.RADIO_EXTENSION_ORIGIN == f"chrome-extension://{identifier}"
 
 
 def test_radio_service_always_hands_the_screen_back():
