@@ -26,6 +26,8 @@
     next: '<path fill="currentColor" d="m6 5 11 7-11 7z"/><path d="M19 5v14" stroke-width="2.4"/>',
     play: '<path fill="currentColor" d="M6.5 4.5v15l13-7.5z"/>',
     pause: '<path fill="currentColor" stroke="none" d="M5.5 4h4.6v16H5.5zM14 4h4.6v16H14z"/>',
+    love: '<path d="M12 20.5S3.5 15.4 3.5 9.3A4.6 4.6 0 0 1 12 6.8a4.6 4.6 0 0 1 8.5 2.5c0 6.1-8.5 11.2-8.5 11.2z"/>',
+    ehhh: '<circle cx="12" cy="12" r="9"/><path d="M8.5 9.5v.01M15.5 9.5v.01" stroke-width="2.6"/><path d="M8 15.5c1.4-1.3 2.6-1.3 4 0s2.6 1.3 4 0"/>',
   };
   const icon = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
@@ -60,6 +62,12 @@
     #transport { position:absolute; left:290px; top:722px; width:500px; display:flex; align-items:center; justify-content:space-between; }
     #transport button { width:104px; height:104px; }
     #transport #toggle { width:124px; height:124px; color:#241e15; background:#e9bf84; }
+    .rate { position:absolute; top:331px; width:150px; height:150px; align-content:center; gap:8px; border-radius:36px;
+      font-size:22px; font-weight:600; white-space:nowrap; }
+    .rate svg { width:62px; height:62px; }
+    .rate[aria-pressed="true"] { color:#241e15; background:#e9bf84; }
+    #love { left:180px; }
+    #ehhh { left:750px; }
     #volume { position:absolute; left:360px; top:862px; width:360px; display:flex; align-items:center; justify-content:space-between; }
     #volume button { width:80px; height:72px; font-size:38px; }
     .pill { min-height:68px; padding:0 34px; border:1px solid #ffffff55; background:#1b1a22e6; color:#faf6ee; font-weight:600; }
@@ -74,7 +82,7 @@
     #retry { position:absolute; left:50%; top:760px; transform:translateX(-50%); }
     #back { position:fixed; z-index:2147483647; left:244px; top:128px; color:#faf6ee; font:600 22px Montserrat,sans-serif; }
     #screen.waiting #copy { top:470px; }
-    #screen.waiting :is(#art,#transport,#volume,#ring) { display:none; }
+    #screen.waiting :is(#art,.rate,#transport,#volume,#ring) { display:none; }
   `;
 
   const host = document.createElement("div");
@@ -93,6 +101,8 @@
       </svg>
       <h1>Interdimensional Radio</h1>
       <img id="art" alt="">
+      <button id="love" class="rate" aria-pressed="false">${icon("love")}<span>Love</span></button>
+      <button id="ehhh" class="rate" aria-pressed="false">${icon("ehhh")}<span>Ehhh</span></button>
       <div id="copy" role="status"><p id="title">Tuning in…</p><p id="note"></p></div>
       <div id="transport">
         <button id="prev" aria-label="Previous song">${icon("prev")}</button>
@@ -262,6 +272,40 @@
     glow.hidden = false;
   }
 
+  // Ratings are kept by the display's server, to steer the next playlist.
+  const titleLink = () => document.querySelector('a[aria-label^="Playbar: Title for "]');
+  const titleText = (link) => link ? link.getAttribute("aria-label").replace("Playbar: Title for ", "") : "";
+  const LABELS = { love: "Love", ehhh: "Ehhh" };
+  let ratings = {}, rating = false;
+  chrome.runtime.sendMessage({ ratings: true, port: store.getItem("radio-port") }, (saved) => {
+    if (!chrome.runtime.lastError && saved) ratings = { ...saved, ...ratings };
+  });
+  function showRating() {
+    const mine = ratings[songId(titleLink())];
+    for (const name of Object.keys(LABELS)) {
+      const pressed = String(mine === name);
+      if ($(name).getAttribute("aria-pressed") !== pressed) $(name).setAttribute("aria-pressed", pressed);
+    }
+  }
+  function rate(name) {
+    const link = titleLink(), song = songId(link);
+    if (!song || rating) return;
+    rating = true;
+    const before = ratings[song];
+    ratings[song] = before === name ? null : name;  // a second tap takes it back
+    showRating();
+    const message = { rate: { song, title: titleText(link), rating: ratings[song] }, port: store.getItem("radio-port") };
+    chrome.runtime.sendMessage(message, (saved) => {
+      rating = false;
+      if (!chrome.runtime.lastError && saved) return;
+      ratings[song] = before;
+      showRating();
+      const label = $(name).querySelector("span");
+      label.textContent = "Not saved";
+      setTimeout(() => { label.textContent = LABELS[name]; }, 3000);
+    });
+  }
+
   function tick() {
     attach();
     applyVolume();
@@ -273,7 +317,7 @@
     lastTime = player ? player.currentTime : 0;
     for (const link of document.querySelectorAll('a[href*="/song/"]:not([aria-label^="Playbar"])')) songs.add(songId(link));
     if (!complete) loadWholeList();
-    const title = document.querySelector('a[aria-label^="Playbar: Title for "]');
+    const title = titleLink();
     const current = songId(title);
 
     if (playing) { heard = true; quietSince = Date.now(); }
@@ -296,11 +340,12 @@
       setText("title", "No signal");
       setText("note", "Suno isn’t playing.");
     } else if (heard) {
-      setText("title", title ? title.getAttribute("aria-label").replace("Playbar: Title for ", "") : "");
+      setText("title", titleText(title));
       setText("note", document.title.split(" by @")[0]);
       const image = title && document.querySelector(`img[src*="${current}"]`);
       showArt(image ? image.src.split("?")[0] : "");
     }
+    showRating();
     const action = started ? "Pause" : "Play";
     if ($("toggle").getAttribute("aria-label") !== action) {
       $("toggle").setAttribute("aria-label", action);
@@ -326,6 +371,7 @@
       if (button) button.click();
     });
   }
+  for (const name of Object.keys(LABELS)) $(name).addEventListener("click", () => rate(name));
   $("quieter").addEventListener("click", () => stepVolume(-5));
   $("louder").addEventListener("click", () => stepVolume(5));
   $("retry").addEventListener("click", () => location.reload());

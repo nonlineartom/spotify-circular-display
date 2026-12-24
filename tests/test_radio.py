@@ -8,6 +8,7 @@ import subprocess
 
 import pytest
 
+from scripts import radio_feedback
 import server
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,6 +105,53 @@ def test_a_playlist_chosen_on_the_radio_is_kept(radio, monkeypatch):
     for wrong in ({}, [], {"playlist_url": 7}, {"playlist_url": PLAYLIST + "?new"}, {"playlist_url": "https://example.com/"}):
         assert client.post(path, json=wrong).status_code == 400
     assert saved == {}
+
+
+def test_ratings_are_kept_changed_and_taken_back(radio, monkeypatch, tmp_path):
+    path = tmp_path / "ratings.json"
+    monkeypatch.setattr(server, "RADIO_RATINGS_FILE", str(path))
+    client = server.app.test_client()
+    extension = {"Origin": server.RADIO_EXTENSION_ORIGIN, "Sec-Fetch-Site": "cross-site"}
+    song, other = "0" * 8 + "-0000-4000-8000-" + "0" * 12, "1" * 8 + "-0000-4000-8000-" + "0" * 12
+
+    def rate(rating, song=song, **options):
+        body = {"song": song, "title": "Tinsel", "rating": rating}
+        return client.post("/api/radio/ratings", json=body, **{"headers": extension, **options}).status_code
+
+    assert client.get("/api/radio/ratings").json == {}
+    assert rate("love") == rate("ehhh", other) == rate("ehhh") == 200
+    assert client.get("/api/radio/ratings").json == {song: "ehhh", other: "ehhh"}
+    assert json.loads(path.read_text())[song]["title"] == "Tinsel"
+    assert rate(None) == 200
+    assert client.get("/api/radio/ratings").json == {other: "ehhh"}
+
+    kept = path.read_text()
+    assert rate("love", headers={"Origin": "https://suno.com"}) == 403
+    assert rate("love", environ_base={"REMOTE_ADDR": "192.168.1.9"}) == 403
+    assert client.get("/api/radio/ratings", environ_base={"REMOTE_ADDR": "192.168.1.9"}).status_code == 403
+    assert rate("great") == rate("love", "../x") == rate("love", 7) == rate([]) == 400
+    assert path.read_text() == kept
+
+    path.write_text("{damaged")
+    monkeypatch.setattr(server.app, "testing", False)
+    monkeypatch.setitem(server.app.config, "PROPAGATE_EXCEPTIONS", False)
+    assert rate("love") == 500
+    assert path.read_text() == "{damaged"
+
+
+def test_feedback_brief_sets_loved_styles_against_the_rest(monkeypatch, tmp_path, capsys):
+    path = tmp_path / "ratings.json"
+    path.write_text(json.dumps({"a": {"title": "Tinsel", "rating": "love"}, "b": {"title": "Slush", "rating": "ehhh"},
+                                "c": {"title": "Gone", "rating": "love"}}))
+    clips = {"a": {"metadata": {"tags": "Brass band, waltz", "negative_tags": "country", "prompt": "Tinsel lyric"}},
+             "b": {"metadata": {"tags": "brass band, synth", "prompt": "Slush lyric"}}, "c": None}
+    monkeypatch.setattr(radio_feedback, "clip", clips.get)
+    radio_feedback.main(str(path))
+    brief = capsys.readouterr().out
+    assert "2 loved, 1 ehhh" in brief
+    assert "| brass band | 1 | 1 |" in brief and "| waltz | 1 | 0 |" in brief and "| synth | 0 | 1 |" in brief
+    assert brief.index("Tinsel lyric") < brief.index("## Ehhh") < brief.index("Slush lyric")
+    assert "Suno no longer has this song" in brief
 
 
 def test_the_server_trusts_exactly_the_shipped_extension():

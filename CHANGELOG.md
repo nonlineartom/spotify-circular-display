@@ -17,7 +17,9 @@ numbers, so audit remediation is recorded under `Unreleased`.
   Playlists longer than the 50 songs Suno first lists are loaded in full before
   playing, so the station does not drift into other people's music.
   Change playlist, on the radio screen, lists the signed-in person's Suno
-  playlists and keeps the one they tap.
+  playlists and keeps the one they tap. Love and Ehhh, beside the artwork, mark
+  a song; `scripts/radio_feedback.py` turns the marks into a brief, with each
+  song's style and lyrics from Suno, for whoever writes the next playlist.
 
 ### Changed
 

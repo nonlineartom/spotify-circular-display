@@ -75,6 +75,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.environ.get("SPOTIFY_DISPLAY_CONFIG", os.path.join(BASE_DIR, "config.json"))
 IDLE_PLAYLISTS_FILE = os.path.join(BASE_DIR, "idle_playlists.json")
 RECENT_SPINS_FILE = os.path.join(BASE_DIR, "recently_spun.json")
+RADIO_RATINGS_FILE = os.path.join(BASE_DIR, "radio_ratings.json")
 IDLE_PLAYLISTS_EXAMPLE_FILE = os.path.join(BASE_DIR, "idle_playlists.example.json")
 VINYLS_FILE = os.environ.get("SPOTIFY_DISPLAY_VINYLS", os.path.join(BASE_DIR, "data", "vinyls.json"))
 STATE_FILE = os.environ.get("SPOTIFY_STATE_FILE", "/run/spotify-display/spotify-state.json")
@@ -3672,9 +3673,9 @@ def secure_request_boundary():
         # Browsers provide at least one of these signals. CLI/system clients
         # without browser headers remain backwards compatible on the LAN.
         origin = request.headers.get("Origin")
-        # The radio's extension saves the playlist chosen on its screen. Its
-        # origin is fixed by the key in radio/manifest.json.
-        from_radio = origin == RADIO_EXTENSION_ORIGIN and request.path == "/api/radio/playlist"
+        # The radio's extension saves the playlist chosen, and the songs rated,
+        # on its screen. Its origin is fixed by the key in radio/manifest.json.
+        from_radio = origin == RADIO_EXTENSION_ORIGIN and request.path in RADIO_EXTENSION_PATHS
         if not from_radio and request.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
             return jsonify({"error": "Cross-site request rejected"}), 403
         referer = request.headers.get("Referer")
@@ -4630,6 +4631,9 @@ def control_volume():
 RADIO_SERVICE = "spotify-radio.service"
 RADIO_EXTENSION_ORIGIN = "chrome-extension://acbplehgpcnffclejnhphfkffgpeaoic"
 _RADIO_PLAYLIST = re.compile(r"https://suno\.com/playlist/[0-9a-f-]{36}")
+RADIO_EXTENSION_PATHS = ("/api/radio/playlist", "/api/radio/ratings")
+_RADIO_SONG = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_radio_ratings_lock = threading.Lock()
 _radio_interrupted_spotify = threading.Event()
 
 
@@ -4703,6 +4707,36 @@ def radio_playlist():
     if not isinstance(url, str) or not _RADIO_PLAYLIST.fullmatch(url):
         return jsonify({"error": "That is not a Suno playlist"}), 400
     update_config(lambda config: config.setdefault("radio", {}).update(playlist_url=url))
+    return jsonify({"status": "ok"})
+
+
+def _radio_ratings():
+    try:
+        with open(RADIO_RATINGS_FILE, encoding="utf-8") as ratings:
+            return json.load(ratings)
+    except FileNotFoundError:
+        return {}
+
+
+@app.route("/api/radio/ratings", methods=["GET", "POST"])
+def radio_ratings():
+    """Songs marked love or ehhh; scripts/radio_feedback.py reads them back."""
+    if not _backlight_request_is_trusted_local():
+        return jsonify({"error": "The radio is only available on the display"}), 403
+    if request.method == "GET":
+        return jsonify({song: entry["rating"] for song, entry in _radio_ratings().items()})
+    body = _request_json_object() or {}
+    song, title, rating = body.get("song"), body.get("title"), body.get("rating")
+    if (not isinstance(song, str) or not _RADIO_SONG.fullmatch(song) or not isinstance(title, str)
+            or rating not in ("love", "ehhh", None)):
+        return jsonify({"error": "That is not a song rating"}), 400
+    with _radio_ratings_lock:
+        # A damaged file raises here, so it is never replaced by a new one.
+        ratings = _radio_ratings()
+        ratings.pop(song, None)
+        if rating:
+            ratings[song] = {"title": title[:200], "rating": rating, "rated_at": int(time.time())}
+        _atomic_write_json(RADIO_RATINGS_FILE, ratings)
     return jsonify({"status": "ok"})
 
 
