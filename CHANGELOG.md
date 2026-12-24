@@ -14,6 +14,8 @@ numbers, so audit remediation is recorded under `Unreleased`.
   the radio interrupted it. Set `radio.playlist_url` in `config.json` to show
   the button; the Suno sign-in is kept in `~/.config/spotify-radio-chromium`.
   Setup installs `spotify-radio.service` alongside the kiosk.
+  Playlists longer than the 50 songs Suno first lists are loaded in full before
+  playing, so the station does not drift into other people's music.
 
 ### Changed
 

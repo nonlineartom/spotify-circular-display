@@ -154,6 +154,26 @@
     applyVolume();
   }
 
+  // Suno lists 50 songs until the page is scrolled, and its Play button queues
+  // only the songs listed, then moves on to other people's. Reach the end first.
+  let listed = 0, grewAt = Date.now(), complete = false;
+  function loadWholeList() {
+    const rows = document.querySelectorAll('a[href*="/song/"]:not([aria-label^="Playbar"])');
+    if (songs.size > listed) { listed = songs.size; grewAt = Date.now(); quietSince = Date.now(); }
+    if (!rows.length) return;
+    const count = [...document.querySelectorAll("span,div,p")]
+      .map((node) => !node.children.length && /^\D{0,3}([\d,]+) songs?$/.exec(node.textContent.trim())).find(Boolean);
+    const total = count ? Number(count[1].replace(/,/g, "")) : Infinity;
+    // Removed songs can leave the list short of its count, so do not wait for ever.
+    if (songs.size >= total || Date.now() - grewAt > (total === Infinity ? 5000 : 15000)) { complete = true; return; }
+    let box = rows[rows.length - 1].parentElement;
+    while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+    box = box || document.scrollingElement;
+    // Step back first: a list already at its end does not report a scroll.
+    box.scrollTop = box.scrollHeight - box.clientHeight - 200;
+    box.scrollTop = box.scrollHeight;
+  }
+
   function startPlaylist() {
     const button = [...document.querySelectorAll('button[aria-label="Play playlist"]')].find((b) => b.offsetWidth);
     if (button) button.click();
@@ -179,6 +199,7 @@
     const playing = started && player.currentTime !== lastTime;
     lastTime = player ? player.currentTime : 0;
     for (const link of document.querySelectorAll('a[href*="/song/"]:not([aria-label^="Playbar"])')) songs.add(songId(link));
+    if (!complete) loadWholeList();
     const title = document.querySelector('a[aria-label^="Playbar: Title for "]');
     const current = songId(title);
 
@@ -186,7 +207,7 @@
     // Suno can carry on into other people's songs, or stop, after the last one.
     const strayed = playing && current && songs.size > 0 && !songs.has(current);
     const silent = wanted && !playing && Date.now() - quietSince > (heard ? 6000 : 0);
-    if ((strayed || silent) && Date.now() - lastPress > 5000) {
+    if (complete && (strayed || silent) && Date.now() - lastPress > 5000) {
       lastPress = Date.now();
       const resume = heard && !strayed && player && player.currentTime > 0 && !player.ended && playbar("Play");
       if (resume && !resume.disabled) resume.click();
