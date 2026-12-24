@@ -139,7 +139,7 @@
   const songId = (link) => link && (link.getAttribute("href").match(/\/song\/([0-9a-f-]{36})/) || [])[1];
   const songs = new Set();
   let wanted = true;       // false only after a person presses pause
-  let quietSince = Date.now(), lastPress = 0, heard = false, shownArt = "";
+  let quietSince = Date.now(), lastPress = 0, lastTime = 0, heard = false, shownArt = "";
 
   let volume = Math.min(100, Math.max(0, Number(store.getItem("radio-volume")) || 0));
   function applyVolume() {
@@ -173,7 +173,11 @@
     attach();
     applyVolume();
     const player = audio();
-    const playing = Boolean(player && player.src && !player.paused && !player.ended);
+    const started = Boolean(player && player.src && !player.paused && !player.ended);
+    // A song that has started but is not moving is silent: the sound output is
+    // busy, or the network has stalled.
+    const playing = started && player.currentTime !== lastTime;
+    lastTime = player ? player.currentTime : 0;
     for (const link of document.querySelectorAll('a[href*="/song/"]:not([aria-label^="Playbar"])')) songs.add(songId(link));
     const title = document.querySelector('a[aria-label^="Playbar: Title for "]');
     const current = songId(title);
@@ -202,7 +206,7 @@
       const image = title && document.querySelector(`img[src*="${current}"]`);
       showArt(image ? image.src.split("?")[0] : "");
     }
-    const action = playing ? "Pause" : "Play";
+    const action = started ? "Pause" : "Play";
     if ($("toggle").getAttribute("aria-label") !== action) {
       $("toggle").setAttribute("aria-label", action);
       $("toggle").innerHTML = icon(action.toLowerCase());

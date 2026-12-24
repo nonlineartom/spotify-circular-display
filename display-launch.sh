@@ -101,7 +101,6 @@ if [ "$MODE" = "radio" ]; then
         --user-data-dir="${HOME}/.config/spotify-radio-chromium"
         --load-extension="$PROJECT_DIR/radio"
         --autoplay-policy=no-user-gesture-required
-        --enable-wayland-ime
         --js-flags=--max-old-space-size=256
         "${RADIO_URL}#radio-volume=${RADIO_VOLUME}"
     )
