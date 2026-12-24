@@ -79,7 +79,11 @@ elif [ -z "${DISPLAY:-}" ]; then
     exit 1
 fi
 
+DISABLED_FEATURES=TranslateUI
 if [ "$MODE" = "radio" ]; then
+    # Suno lists cameras, which makes the desktop ask for camera access on top
+    # of the radio unless Chromium leaves PipeWire cameras alone.
+    DISABLED_FEATURES+=,WebRtcPipeWireCamera
     RADIO_URL="$(jq -r '.radio.playlist_url // empty' "$PROJECT_DIR/config.json")"
     if [ -z "$RADIO_URL" ]; then
         echo "display-launch: radio.playlist_url is not set in config.json" >&2
@@ -114,7 +118,7 @@ exec "$CHROMIUM" \
     --disable-pinch \
     --kiosk \
     --disable-translate \
-    --disable-features=TranslateUI \
+    --disable-features="$DISABLED_FEATURES" \
     --password-store=basic \
     --overscroll-history-navigation=0 \
     --disk-cache-size=48000000 \
