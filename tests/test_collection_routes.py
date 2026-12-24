@@ -161,6 +161,64 @@ def test_search_network_failure_keeps_existing_collection(collection_client, mon
     assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize("operation", ["remove", "restore"])
+def test_vinyl_edit_rejects_stale_remote_and_cross_origin_requests(collection_client, operation):
+    web, path = collection_client
+    route = "/api/vinyls/" + operation
+    before = path.read_bytes()
+    data = {"profile_epoch": EPOCH, "uri": URI, "undo_id": "guess"}
+    assert web.post(route, json=data, environ_base=REMOTE).status_code == 401
+    assert web.post(route, json=data, headers={"Origin": "https://other.example"}).status_code == 403
+    assert web.post(route, json={**data, "profile_epoch": "stale"}).status_code == 409
+    assert path.read_bytes() == before
+
+
+def test_remove_and_undo_preserves_original_order_notes_and_shared_cache(collection_client):
+    web, path = collection_client
+    item = dict(VERIFIED, edition_note="Original mono", import_photo="private.jpg")
+    original = {"albums": [item, dict(VERIFIED, uri="spotify:album:" + "b"*22)], "imported": True}
+    path.write_text(json.dumps(original))
+    cache = server._crate_caches["generic"] = {"payload": {"sections": []}}
+    data = {"profile_epoch": EPOCH, "uri": URI}
+    response = web.post("/api/vinyls/remove", json=data)
+    assert response.status_code == 200 and response.get_json()["removed"]
+    assert "private.jpg" not in response.get_data(as_text=True)
+    assert len(cache["payload"]["sections"][0]["items"]) == 1
+    assert json.loads(path.read_text())["albums"] == original["albums"][1:]
+    assert not web.post("/api/vinyls/remove", json=data).get_json()["removed"]
+    undo = {"profile_epoch": EPOCH, "undo_id": response.get_json()["undo_id"], "item": {"title": "forged"}}
+    assert web.post("/api/vinyls/restore", json=undo).get_json()["restored"]
+    assert json.loads(path.read_text()) == original
+    assert len(cache["payload"]["sections"][0]["items"]) == 2
+    assert web.post("/api/vinyls/restore", json=undo).status_code == 410
+
+
+def test_undo_cannot_be_reused_by_a_different_listener(collection_client):
+    web, path = collection_client
+    path.write_text(json.dumps({"albums": [VERIFIED]}))
+    deleted = web.post("/api/vinyls/remove", json={"profile_epoch": EPOCH, "uri": URI})
+    token = deleted.get_json()["undo_id"]
+    server._observe_receiver_identity("next-listener")
+    next_epoch = server._receiver_context()["profile_epoch"]
+    assert next_epoch != EPOCH
+    response = web.post("/api/vinyls/restore", json={"profile_epoch": next_epoch, "undo_id": token})
+    assert response.status_code == 410
+    assert json.loads(path.read_text())["albums"] == []
+
+
+def test_removal_refuses_ambiguous_records_and_never_overwrites_newer_entry(collection_client):
+    web, path = collection_client
+    data = {"profile_epoch": EPOCH, "uri": URI}
+    path.write_text(json.dumps({"albums": [VERIFIED, VERIFIED]}))
+    assert web.post("/api/vinyls/remove", json=data).status_code == 409
+    path.write_text(json.dumps({"albums": [VERIFIED]}))
+    token = web.post("/api/vinyls/remove", json=data).get_json()["undo_id"]
+    new = {"albums": [dict(VERIFIED, title="Second pressing")]}
+    path.write_text(json.dumps(new))
+    assert web.post("/api/vinyls/restore", json={**data, "undo_id": token}).status_code == 409
+    assert json.loads(path.read_text()) == new
+
+
 def test_add_trusts_only_server_metadata_and_preserves_import_notes(collection_client):
     web, path = collection_client
     response = web.post("/api/vinyls", json={

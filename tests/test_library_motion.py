@@ -580,3 +580,27 @@ def test_playback_artwork_ready_requires_current_album_track_and_decoded_image()
       assert(!explorerPlaybackArtworkReady(item),'a pending old placeholder must not count as the selected cover');
       artworkLoadFailedAt=1;assert(explorerPlaybackArtworkReady(item),'a verified image failure may reveal the neutral fallback');
     """)))
+
+
+def test_mosaic_settles_without_the_last_five_pixels_of_nearly_invisible_coast():
+    _run_motion("\n".join((
+        """
+        const {stepLibraryMotion} = lib;
+        let mode='explore', selected=null, layout='mosaic', drag=null, movedUntil=0, zoom=1;
+        let mapFrame=null, mapMotion={x:0,y:0,vx:30,vy:0}, mapFrameTime=100, panX=0, panY=0;
+        const map={setPointerCapture(){}}, pointers=new Map(), document={hidden:false};
+        const searchKeyboard={isOpen:()=>false}, performance={now:()=>117};
+        function mapBounds(){return {minX:-500,minY:-500,maxX:500,maxY:500};}
+        function mapPoint(){return {x:0,y:0};}
+        function stopMapMotion(){mapMotion=null;}
+        function positionMap() {}
+        function queueMapFrame(){throw new Error('tiny tail should have stopped');}
+        """,
+        _motion_function("animateMapFrame"), _motion_function("pointerGeometry"), _motion_function("beginMapPointer"),
+        """
+        animateMapFrame(116);
+        assert.equal(mapMotion,null);
+        beginMapPointer({pointerId:1,target:{closest:()=>null},preventDefault(){}});
+        assert(!drag.moved && movedUntil<=performance.now(),'an intentional new touch works immediately after settling');
+        """,
+    )))

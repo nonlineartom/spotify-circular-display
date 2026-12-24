@@ -19,7 +19,7 @@ import requests
 
 try:
     import RPi.GPIO as GPIO
-except (ImportError, RuntimeError) as exc:
+except (ImportError, OSError, RuntimeError) as exc:
     print(f"spotify-buttons: GPIO backend unavailable: {exc}", file=sys.stderr)
     raise SystemExit(1)
 
@@ -115,7 +115,7 @@ def main():
             GPIO.add_event_detect(
                 pin, GPIO.FALLING, callback=handle_button, bouncetime=DEBOUNCE_MS
             )
-    except (RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         GPIO.cleanup()
         print(f"spotify-buttons: GPIO initialization failed: {exc}", file=sys.stderr)
         return 1

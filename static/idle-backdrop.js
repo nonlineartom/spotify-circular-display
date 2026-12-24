@@ -201,6 +201,8 @@
   const ROTATE_MS = 60 * 1000;
   const FADE_MS = 700;
   const TWEEN_STEPS = 12;
+  const MONITOR_REST_MS = 20 * 1000;
+  const RETRY_MS = 10 * 60 * 1000;
   const TWEEN_STEP_MS = 400;
 
   window.createIdleBackdrop = function (element, options = {}) {
@@ -210,12 +212,15 @@
     let standby = false;
     const shelfParent = element.parentElement;
     let failed = false;
+    let failures = 0;
+    let retryAt = 0;
     let lastFrameAt = 0;
     let frameAverage = 0;
     let frameCount = 0;
     let slowWindows = 0;
     let reduced = false;
     let monitorRaf = null;
+    let monitorTimer = null;
     let failTimer = null;
     let frames = [];
     let frameIndex = 0;
@@ -310,6 +315,8 @@
     function stop() {
       if (monitorRaf !== null) cancelAnimationFrame(monitorRaf);
       monitorRaf = null;
+      if (monitorTimer !== null) clearTimeout(monitorTimer);
+      monitorTimer = null;
       if (failTimer !== null) clearTimeout(failTimer);
       failTimer = null;
       clearRotation();
@@ -326,12 +333,15 @@
 
     function fallback() {
       failed = true;
+      // Try again on a later return to idle, waiting longer each time.
+      retryAt = Date.now() + Math.min(24, 2 ** failures++) * RETRY_MS;
       stop();
       element.dataset.mode = "static fallback";
     }
 
     // Measure the real browser cadence, independently of the capped shader.
     // Sustained pressure halves its pixels and draw rate, then falls back.
+    // Sampling keeps the page awake, so a healthy window rests before the next.
     function monitor(now) {
       monitorRaf = null;
       if (!scene) return;
@@ -345,6 +355,14 @@
         element.dataset.frameMs = average.toFixed(1);
         slowWindows = average > 28 ? slowWindows + 1 : 0;
         frameAverage = frameCount = 0;
+        if (!slowWindows) {
+          lastFrameAt = 0;
+          monitorTimer = setTimeout(() => {
+            monitorTimer = null;
+            if (scene) monitorRaf = requestAnimationFrame(monitor);
+          }, MONITOR_REST_MS);
+          return;
+        }
         if (slowWindows >= 2) {
           if (reduced) { fallback(); return; }
           reduced = true;
@@ -358,6 +376,7 @@
     }
 
     function sync() {
+      if (failed && !scene && requested && Date.now() >= retryAt) failed = false;
       const active = requested && options.enabled !== false && !failed && !motion.matches && !document.hidden;
       if (!active) { stop(); return; }
       if (scene) return;

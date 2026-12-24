@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark">
+  <title>{% block title %}{{ title }} · Pi Display{% endblock %}</title>
+  <link rel="stylesheet" href="/static/fonts.css">
+  {# The pairing proxy permits only the font stylesheet and fonts. Keep the shared phone styles inline. #}
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px 20px;
+      min-height: 100vh;
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(ellipse at 46% 30%,#382d21a3,transparent 56%),
+                  linear-gradient(140deg,#20201e,#111211 68%,#191918);
+      color: #faf6ee;
+      font: 450 16px/1.5 Montserrat, sans-serif;
+      text-align: center;
+      overflow-wrap: anywhere;
+    }
+    main { width: min(440px,100%); }
+    .mark {
+      width: 76px; height: 76px; margin: 0 auto 24px;
+      border: 1px solid #ffffff24; border-radius: 50%;
+      background: radial-gradient(circle,#171715 4%,#e9bf84 5% 30%,transparent 31%),
+                  repeating-radial-gradient(circle,#ffffff14 0 1px,transparent 1px 4px),#141412;
+    }
+    h1 { margin: 0; font-size: clamp(24px,6vw,32px); line-height: 1.15; font-weight: 600; letter-spacing: -.035em; }
+    p { color: #d3cfc6; margin: 16px 0 24px; }
+    a {
+      display: flex; align-items: center; justify-content: center;
+      width: 100%; min-height: 54px; border-radius: 999px; padding: 13px 16px;
+      text-align: center; color: #251f16; background: #e9bf84;
+      font-weight: 650; text-decoration: none;
+    }
+    a:focus-visible { outline: 3px solid #e9bf84; outline-offset: 3px; }
+    .note { color: #c0bcb6; font-size: 14px; margin: 22px 0 0; }
+    .hidden, [hidden] { display: none !important; }
+    {% block styles %}{% endblock %}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="mark" aria-hidden="true"></div>
+    {% block content %}
+    <h1>{{ title }}</h1>
+    <p>{{ message }}</p>
+    {% if on_display %}<a href="/">Back to player</a>{% endif %}
+    {% endblock %}
+  </main>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

@@ -182,3 +182,65 @@ def test_fast_refresh_returns_fresh_rows_with_completed_indicator(refresh_client
     result = web.get("/api/crate").get_json()
     assert result["sections"] == NEW["sections"]
     assert not result.get("building")
+
+
+def rows(name):
+    return [{"uri": f"spotify:playlist:{name}", "title": name}]
+
+
+def stub_sources(monkeypatch, **sources):
+    monkeypatch.setattr(server, "fetch_user_playlists", lambda **_: sources["yours"])
+    monkeypatch.setattr(server, "fetch_saved_albums", lambda **_: sources["saved"])
+    monkeypatch.setattr(server, "fetch_top_albums", lambda **_: sources["rotation"])
+    monkeypatch.setattr(server, "load_idle_playlists", lambda: rows("house"))
+    monkeypatch.setattr(server, "load_vinyls", lambda _: [])
+    monkeypatch.setattr(server, "_profile_epoch_matches", lambda *_: True)
+
+
+def test_failed_rebuild_keeps_last_good_sections_and_retries_soon(monkeypatch):
+    cache = {"payload": None, "built_at": 0}
+    stub_sources(monkeypatch, yours=[{**rows("mix")[0], "quick_kind": "mix"}], saved=rows("saved"), rotation=rows("top"))
+    good = server._publish_crate_payload(cache, server._build_crate_payload("a", "e"))
+    assert [s["id"] for s in good["sections"]] == ["made_for_you", "yours", "saved", "rotation", "house"]
+
+    # The album list answered (and really is empty now); the others failed.
+    stub_sources(monkeypatch, yours=server._FailedFetch(), saved=[], rotation=server._FailedFetch())
+    kept = server._publish_crate_payload(cache, server._build_crate_payload("a", "e"))
+    assert [s["id"] for s in kept["sections"]] == ["made_for_you", "yours", "rotation", "house"]
+    assert kept["made_for_you"] == good["made_for_you"]
+    assert "failed_sources" not in kept
+    age = server.time.time() - cache["built_at"]
+    assert server.CRATE_FRESH_SECONDS - age <= server.CRATE_FAILED_RETRY_SECONDS + 1
+
+
+def test_first_build_during_an_outage_does_not_blame_the_library(monkeypatch):
+    stub_sources(monkeypatch, yours=server._FailedFetch(), saved=server._FailedFetch(), rotation=server._FailedFetch())
+    payload = server._publish_crate_payload({"payload": None}, server._build_crate_payload("a", "e"))
+    assert [s["id"] for s in payload["sections"]] == ["house"]
+    assert "could not be reached" in payload["made_for_you"]["message"]
+
+
+@pytest.mark.parametrize("fetch", ["fetch_user_playlists", "fetch_saved_albums", "fetch_top_albums"])
+def test_spotify_reads_tell_failure_from_an_empty_library(monkeypatch, fetch):
+    monkeypatch.setattr(server, "_profile_epoch_matches", lambda *_: True)
+    monkeypatch.setattr(server, "get_user_token", lambda *_, **__: "token")
+
+    class Response:
+        def __init__(self, status):
+            self.status_code = status
+
+        def json(self):
+            return {"items": []}
+
+    def read(result):
+        def get(*_args, **_kwargs):
+            if isinstance(result, Exception):
+                raise result
+            return Response(result)
+        monkeypatch.setattr(server._http, "get", get)
+        return isinstance(getattr(server, fetch)(account_id="a", profile_epoch="e"), server._FailedFetch)
+
+    assert not read(200)
+    assert read(500) and read(429) and read(server.requests.ConnectionError())
+    monkeypatch.setattr(server, "get_user_token", lambda *_, **__: None)
+    assert read(200)

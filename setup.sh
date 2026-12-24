@@ -7,17 +7,32 @@ CONFIG="$PROJECT_DIR/config.json"
 APP_USER="${APP_USER:-${SUDO_USER:-$USER}}"
 APP_GROUP="${APP_GROUP:-spotify-display}"
 BACKLIGHT_GROUP="spotify-backlight"
-DISPLAY_PORT="${DISPLAY_PORT:-5000}"
-DISPLAY_BACKEND="${DISPLAY_BACKEND:-chromium}"
-ENABLE_GPIO_BUTTONS="${ENABLE_GPIO_BUTTONS:-0}"
 INSTALL_RASPOTIFY_FALLBACK="${INSTALL_RASPOTIFY_FALLBACK:-0}"
 INSTALL_TEST_DEPS="${INSTALL_TEST_DEPS:-0}"
 STAGED_INSTALL="${STAGED_INSTALL:-0}"
-TOUCH_ROTATION="${TOUCH_ROTATION:-180}"
+# These choices are remembered, so a later run or release need not repeat them.
+# DATA_DIR optionally keeps vinyls.json and idle_playlists.json outside releases.
+SETTINGS_FILE="/etc/spotify-display/install.env"
+CHANGED_OPTIONS=""
+for option in DATA_DIR= DISPLAY_BACKEND=chromium DISPLAY_PORT=5000 \
+        ENABLE_GPIO_BUTTONS=0 TOUCH_ROTATION=180; do
+    name="${option%%=*}"
+    remembered="$(sed -n "s/^$name=//p" "$SETTINGS_FILE" 2>/dev/null || true)"
+    chosen="${!name:-${remembered:-${option#*=}}}"
+    [ -z "$remembered" ] || [ "$chosen" = "$remembered" ] \
+        || CHANGED_OPTIONS="$CHANGED_OPTIONS $name ($remembered -> $chosen)"
+    printf -v "$name" '%s' "$chosen"
+done
 TEMP_ROOT="$(mktemp -d)"
 CONFIG_TMP=""
+VENV_BUILD=""
 cleanup() {
     rm -rf "$TEMP_ROOT"
+    [ -z "$VENV_BUILD" ] || rm -rf "$VENV_BUILD"
+    if [ ! -e "$PROJECT_DIR/venv" ] && [ -d "$PROJECT_DIR/.venv/replaced" ]; then
+        rm -f "$PROJECT_DIR/venv"
+        mv "$PROJECT_DIR/.venv/replaced" "$PROJECT_DIR/venv"
+    fi
     [ -z "${CONFIG_TMP:-}" ] || rm -f "$CONFIG_TMP"
 }
 trap cleanup EXIT
@@ -37,6 +52,14 @@ case "$DISPLAY_PORT" in ''|*[!0-9]*) die "DISPLAY_PORT must be numeric" ;; esac
     || die "DISPLAY_PORT must be between 1 and 65535"
 case "$DISPLAY_BACKEND" in chromium|pygame) ;; *) die "DISPLAY_BACKEND must be chromium or pygame" ;; esac
 case "$STAGED_INSTALL" in 0|1) ;; *) die "STAGED_INSTALL must be 0 or 1" ;; esac
+DATA_DIR="${DATA_DIR%/}"
+case "$DATA_DIR" in
+    '') ;;
+    *[!A-Za-z0-9._/\ -]*) die "DATA_DIR may only contain letters, digits, spaces and . _ - /" ;;
+    "$PROJECT_DIR"|"$PROJECT_DIR"/*) die "DATA_DIR must be outside the release directory" ;;
+    /*) ;;
+    *) die "DATA_DIR must be an absolute path" ;;
+esac
 case "$TOUCH_ROTATION" in
     0) TOUCH_CALIBRATION_MATRIX="1 0 0 0 1 0" ;;
     90) TOUCH_CALIBRATION_MATRIX="0 -1 1 1 0 0" ;;
@@ -44,6 +67,26 @@ case "$TOUCH_ROTATION" in
     270) TOUCH_CALIBRATION_MATRIX="0 1 0 -1 0 1" ;;
     *) die "TOUCH_ROTATION must be 0, 90, 180 or 270" ;;
 esac
+
+[ -z "$CHANGED_OPTIONS" ] || warn "Changing remembered options:$CHANGED_OPTIONS"
+
+RECEIVER_BIN_DIR="/usr/local/bin"
+SYSTEM_UNIT_DIR="/etc/systemd/system"
+TMPFILES_DIR="/etc/tmpfiles.d"
+USER_SYSTEMD_DIR="$APP_HOME/.config/systemd/user"
+if [ "$STAGED_INSTALL" = "1" ]; then
+    # A crash or watchdog restart before cutover must still start the live
+    # release, so everything it would pick up is collected here instead.
+    STAGE_DIR="$PROJECT_DIR/build/staged-install"
+    RECEIVER_BIN_DIR="$STAGE_DIR/bin"
+    SYSTEM_UNIT_DIR="$STAGE_DIR/system"
+    TMPFILES_DIR="$STAGE_DIR/tmpfiles.d"
+    USER_SYSTEMD_DIR="$STAGE_DIR/user"
+    SETTINGS_FILE="$STAGE_DIR/install.env"
+    sudo rm -rf "$STAGE_DIR"
+    sudo install -d -m 0755 "$PROJECT_DIR/build" "$STAGE_DIR" \
+        "$RECEIVER_BIN_DIR" "$SYSTEM_UNIT_DIR" "$TMPFILES_DIR"
+fi
 
 step "Installing OS dependencies"
 sudo apt-get update -qq
@@ -125,7 +168,7 @@ printf '%s  %s\n' "$GO_LIBRESPOT_SHA256" "$TEMP_ROOT/$GO_LIBRESPOT_ARCHIVE" \
 mkdir -p "$TEMP_ROOT/go-librespot"
 tar -xzf "$TEMP_ROOT/$GO_LIBRESPOT_ARCHIVE" -C "$TEMP_ROOT/go-librespot"
 [ -f "$TEMP_ROOT/go-librespot/go-librespot" ] || die "go-librespot binary missing from archive"
-sudo install -m 0755 "$TEMP_ROOT/go-librespot/go-librespot" /usr/local/bin/go-librespot
+sudo install -m 0755 "$TEMP_ROOT/go-librespot/go-librespot" "$RECEIVER_BIN_DIR/go-librespot"
 
 [ -f "$PROJECT_DIR/go-librespot/config.yml" ] \
     || die "Tracked canonical go-librespot/config.yml is missing"
@@ -167,22 +210,46 @@ step "Creating pinned Python environment"
     || die "requirements.lock is missing; refusing an unverified dependency install"
 python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' \
     || die "Python 3.10 or newer is required by the locked runtime"
-# Recreate instead of reusing: entry-point shebangs embed the absolute venv
-# path, and stale packages would otherwise survive a versioned-directory move.
-python3 -m venv --clear "$PROJECT_DIR/venv"
-PIP_WHEEL="pip-25.1.1-py3-none-any.whl"
-PIP_WHEEL_URL="https://files.pythonhosted.org/packages/29/a2/d40fb2460e883eca5199c62cfc2463fd261f760556ae6290f88488c362c0/${PIP_WHEEL}"
-PIP_WHEEL_SHA256="2913a38a2abf4ea6b64ab507bd9e967f3b53dc1ede74b01b0931e1ce548751af"
-curl --fail --location --proto '=https' --tlsv1.2 \
-    "$PIP_WHEEL_URL" -o "$TEMP_ROOT/$PIP_WHEEL"
-printf '%s  %s\n' "$PIP_WHEEL_SHA256" "$TEMP_ROOT/$PIP_WHEEL" \
-    | sha256sum --check --status || die "pip bootstrap checksum mismatch"
-"$PROJECT_DIR/venv/bin/python" -m pip install --no-index \
-    "$TEMP_ROOT/$PIP_WHEEL" -q
-# rpi-lgpio deliberately replaces the incompatible RPi.GPIO distribution.
-"$PROJECT_DIR/venv/bin/python" -m pip uninstall -y RPi.GPIO >/dev/null 2>&1 || true
-PYPI=1 "$PROJECT_DIR/venv/bin/python" -m pip install --only-binary=:all: \
-    --no-binary=lgpio --require-hashes -r "$PROJECT_DIR/requirements.lock" -q
+# venv is a link to an environment that was built, complete, at its final path
+# (entry-point shebangs embed it). A failed download or lgpio build therefore
+# leaves the live one in place, and an unchanged one is not rebuilt.
+VENV_ID="pi-$({ python3 -V; echo "$PROJECT_DIR"; cat "$PROJECT_DIR/requirements.lock"; } \
+    | sha256sum | cut -c1-12)"
+VENV_CURRENT="$(readlink "$PROJECT_DIR/venv" || true)"
+if [ "$VENV_CURRENT" = ".venv/$VENV_ID" ] && [ -x "$PROJECT_DIR/venv/bin/waitress-serve" ]; then
+    warn "The Python environment already matches requirements.lock; keeping it."
+else
+    VENV_BUILD="$PROJECT_DIR/.venv/$VENV_ID"
+    rm -rf "$VENV_BUILD"
+    python3 -m venv "$VENV_BUILD"
+    PIP_WHEEL="pip-25.1.1-py3-none-any.whl"
+    PIP_WHEEL_URL="https://files.pythonhosted.org/packages/29/a2/d40fb2460e883eca5199c62cfc2463fd261f760556ae6290f88488c362c0/${PIP_WHEEL}"
+    PIP_WHEEL_SHA256="2913a38a2abf4ea6b64ab507bd9e967f3b53dc1ede74b01b0931e1ce548751af"
+    curl --fail --location --proto '=https' --tlsv1.2 \
+        "$PIP_WHEEL_URL" -o "$TEMP_ROOT/$PIP_WHEEL"
+    printf '%s  %s\n' "$PIP_WHEEL_SHA256" "$TEMP_ROOT/$PIP_WHEEL" \
+        | sha256sum --check --status || die "pip bootstrap checksum mismatch"
+    "$VENV_BUILD/bin/python" -m pip install --no-index \
+        "$TEMP_ROOT/$PIP_WHEEL" -q
+    # rpi-lgpio deliberately replaces the incompatible RPi.GPIO distribution.
+    "$VENV_BUILD/bin/python" -m pip uninstall -y RPi.GPIO >/dev/null 2>&1 || true
+    PYPI=1 "$VENV_BUILD/bin/python" -m pip install --only-binary=:all: \
+        --no-binary=lgpio --require-hashes -r "$PROJECT_DIR/requirements.lock" -q
+    if [ -d "$PROJECT_DIR/venv" ] && [ ! -L "$PROJECT_DIR/venv" ]; then
+        rm -rf "$PROJECT_DIR/.venv/replaced"
+        mv "$PROJECT_DIR/venv" "$PROJECT_DIR/.venv/replaced"
+    fi
+    ln -sfn ".venv/$VENV_ID" "$PROJECT_DIR/venv"
+    VENV_BUILD=""
+    # The running server still imports from the environment it started with, so the
+    # previous one stays until the next rebuild.
+    for old_venv in "$PROJECT_DIR"/.venv/pi-* "$PROJECT_DIR/.venv/replaced"; do
+        case "$old_venv" in
+            "$PROJECT_DIR/.venv/$VENV_ID"|"$PROJECT_DIR/$VENV_CURRENT") ;;
+            *) rm -rf "$old_venv" ;;
+        esac
+    done
+fi
 if [ "$INSTALL_TEST_DEPS" = "1" ]; then
     [ -f "$PROJECT_DIR/requirements-test.lock" ] \
         || die "requirements-test.lock is missing; refusing an unverified test install"
@@ -229,6 +296,25 @@ if [ ! -f "$PROJECT_DIR/idle_playlists.json" ] \
         && [ -f "$PROJECT_DIR/idle_playlists.example.json" ]; then
     install -m 0644 "$PROJECT_DIR/idle_playlists.example.json" "$PROJECT_DIR/idle_playlists.json"
 fi
+if [ -n "$DATA_DIR" ]; then
+    [ -d "$DATA_DIR" ] \
+        || sudo install -d -o "$APP_USER" -g "$APP_GROUP" -m 0750 "$DATA_DIR"
+    sudo -u "$APP_USER" test -w "$DATA_DIR" || die "$DATA_DIR is not writable by $APP_USER"
+    HOUSE_PICKS="$PROJECT_DIR/idle_playlists.json"
+    if [ -f "$HOUSE_PICKS" ] && [ ! -L "$HOUSE_PICKS" ]; then
+        if [ ! -e "$DATA_DIR/idle_playlists.json" ]; then
+            sudo install -o "$APP_USER" -g "$APP_GROUP" -m 0644 \
+                "$HOUSE_PICKS" "$DATA_DIR/idle_playlists.json"
+        elif ! cmp -s "$HOUSE_PICKS" "$DATA_DIR/idle_playlists.json" \
+                && ! cmp -s "$HOUSE_PICKS" "$PROJECT_DIR/idle_playlists.example.json"; then
+            sudo cp -p "$HOUSE_PICKS" \
+                "$DATA_DIR/idle_playlists.replaced-$(date +%Y%m%d-%H%M%S).json"
+            warn "Kept $DATA_DIR/idle_playlists.json; this release's version was saved beside it."
+        fi
+    fi
+    # The server only reads House picks, from its own directory.
+    ln -sfn "$DATA_DIR/idle_playlists.json" "$HOUSE_PICKS"
+fi
 sudo chown "$APP_USER:$APP_GROUP" "$CONFIG"
 
 render_service() {
@@ -258,20 +344,40 @@ render_service() {
 step "Installing hardened system services"
 for service in go-librespot spotify-display spotify-buttons spotify-network-watchdog spotify-wled; do
     render_service "$PROJECT_DIR/services/${service}.service" \
-        "/etc/systemd/system/${service}.service"
+        "$SYSTEM_UNIT_DIR/${service}.service"
 done
 render_service "$PROJECT_DIR/services/spotify-wled.path" \
-    "/etc/systemd/system/spotify-wled.path"
+    "$SYSTEM_UNIT_DIR/spotify-wled.path"
 render_service "$PROJECT_DIR/tmpfiles.d/spotify-display.conf" \
-    "/etc/tmpfiles.d/spotify-display.conf"
-sudo systemd-tmpfiles --create /etc/tmpfiles.d/spotify-display.conf
-sudo systemctl daemon-reload
+    "$TMPFILES_DIR/spotify-display.conf"
+if [ -n "$DATA_DIR" ]; then
+    # A drop-in survives re-rendering the unit in later releases.
+    printf '%s\n' \
+        '[Service]' \
+        "Environment=\"SPOTIFY_DISPLAY_VINYLS=$DATA_DIR/vinyls.json\"" \
+        "ReadWritePaths=\"-$DATA_DIR\"" \
+        '# The running server may still add records until it restarts, so the' \
+        '# collection is copied then. An existing file is never overwritten.' \
+        "ExecStartPre=-/bin/cp -n data/vinyls.json \"$DATA_DIR/vinyls.json\"" \
+        > "$TEMP_ROOT/data-dir.conf"
+    sudo install -d -m 0755 "$SYSTEM_UNIT_DIR/spotify-display.service.d"
+    sudo install -m 0644 "$TEMP_ROOT/data-dir.conf" "$SYSTEM_UNIT_DIR/spotify-display.service.d/data-dir.conf"
+fi
+for name in DATA_DIR DISPLAY_BACKEND DISPLAY_PORT ENABLE_GPIO_BUTTONS TOUCH_ROTATION; do
+    printf '%s=%s\n' "$name" "${!name}"
+done > "$TEMP_ROOT/install.env"
+sudo install -d -m 0755 "$(dirname "$SETTINGS_FILE")"
+sudo install -m 0644 "$TEMP_ROOT/install.env" "$SETTINGS_FILE"
+if [ "$STAGED_INSTALL" = "0" ]; then
+    sudo systemd-tmpfiles --create "$TMPFILES_DIR/spotify-display.conf"
+    sudo systemctl daemon-reload
+fi
 WLED_CONFIGURED_QUERY='.wled.enabled == true and (
     (((.wled.devices // []) | type) == "array" and ((.wled.devices // []) | length) > 0)
     or (((.wled.host // "") | type) == "string" and ((.wled.host // "") | length) > 0)
 )'
 if ! jq -e "$WLED_CONFIGURED_QUERY" "$CONFIG" >/dev/null; then
-    warn "WLED renderer is dormant; the config path unit activates it after kiosk setup."
+    warn "WLED renderer is dormant; it starts once lights are configured on the kiosk."
 fi
 if [ "$STAGED_INSTALL" = "1" ]; then
     warn "Staged install: system service enable/disable state was preserved."
@@ -290,11 +396,9 @@ else
     fi
     sudo systemctl enable go-librespot spotify-display spotify-network-watchdog \
         spotify-wled.path
-    if jq -e "$WLED_CONFIGURED_QUERY" "$CONFIG" >/dev/null; then
-        sudo systemctl enable spotify-wled
-    else
-        sudo systemctl disable spotify-wled >/dev/null 2>&1 || true
-    fi
+    # The path unit ignores a config.json that already exists at boot. The
+    # launcher exits before starting Python while WLED is off, so this is cheap.
+    sudo systemctl enable spotify-wled
     if [ "$ENABLE_GPIO_BUTTONS" = "1" ]; then
         sudo systemctl enable spotify-buttons
     else
@@ -304,9 +408,8 @@ else
 fi
 
 step "Installing graphical user service"
-USER_SYSTEMD_DIR="$APP_HOME/.config/systemd/user"
 sudo install -d -o "$APP_USER" -g "$APP_PRIMARY_GROUP" -m 0755 "$USER_SYSTEMD_DIR"
-for service in spotify-kiosk spotify-pygame; do
+for service in spotify-kiosk spotify-pygame spotify-radio; do
     rendered="$TEMP_ROOT/${service}.user.service"
     render_service "$PROJECT_DIR/services/${service}.service" "$rendered"
     sudo install -o "$APP_USER" -g "$APP_PRIMARY_GROUP" -m 0644 \
@@ -328,10 +431,12 @@ else
     sudo -u "$APP_USER" ln -s "../$USER_DISPLAY_SERVICE" \
         "$USER_WANTS_DIR/$USER_DISPLAY_SERVICE"
 fi
-APP_UID="$(id -u "$APP_USER")"
-sudo -u "$APP_USER" XDG_RUNTIME_DIR="/run/user/$APP_UID" \
-    systemctl --user daemon-reload >/dev/null 2>&1 \
-    || warn "User manager is not active yet; it will load the service at next graphical login."
+if [ "$STAGED_INSTALL" = "0" ]; then
+    APP_UID="$(id -u "$APP_USER")"
+    sudo -u "$APP_USER" XDG_RUNTIME_DIR="/run/user/$APP_UID" \
+        systemctl --user daemon-reload >/dev/null 2>&1 \
+        || warn "User manager is not active yet; it will load the service at next graphical login."
+fi
 
 step "Hardening Wi-Fi for unattended recovery"
 if [ "$STAGED_INSTALL" = "1" ]; then
@@ -366,10 +471,28 @@ else
     fi
 fi
 
+step "Checking service memory limits"
+CGROUP_CONTROLLERS="${CGROUP_CONTROLLERS:-/sys/fs/cgroup/cgroup.controllers}"
+if [ -r "$CGROUP_CONTROLLERS" ] && ! grep -qw memory "$CGROUP_CONTROLLERS"; then
+    CMDLINE="/boot/firmware/cmdline.txt"
+    [ -f "$CMDLINE" ] || [ ! -f /boot/cmdline.txt ] || CMDLINE="/boot/cmdline.txt"
+    warn "The kernel's memory controller is off, so the server and kiosk MemoryHigh limits have no effect."
+    warn "To turn it on, append this to the single line in $CMDLINE, then reboot:"
+    warn "    cgroup_enable=memory"
+    warn "For example: sudo sed -i.bak '1s/\$/ cgroup_enable=memory/' $CMDLINE"
+fi
+
 echo
 echo -e "${GREEN}Setup complete.${NC}"
 echo "  User/path:       $APP_USER / $PROJECT_DIR"
 echo "  Server:          http://0.0.0.0:$DISPLAY_PORT (Waitress)"
 echo "  Display backend: $DISPLAY_BACKEND (graphical user service)"
 echo "  Touch rotation:  $TOUCH_ROTATION degrees"
-echo "  Reboot when ready: sudo reboot"
+[ -z "$DATA_DIR" ] || echo "  Persistent data: $DATA_DIR"
+if [ "$STAGED_INSTALL" = "1" ]; then
+    echo "  Staged only: the live receiver and units are unchanged. Cut over with"
+    echo "  docs/DEPLOYMENT.md section 5; the candidate files are in"
+    echo "  $STAGE_DIR"
+else
+    echo "  Reboot when ready: sudo reboot"
+fi

@@ -54,7 +54,7 @@ def _run_lifecycle(source: str) -> None:
     setup = """
       const {buildLibraryItems, formatAlbumMetadata} = lib;
       function node() { return {
-        hidden: false, disabled: false, textContent: '', children: [],
+        hidden: false, disabled: false, textContent: '', children: [], dataset: {},
         replaceChildren(...children) {this.children = children;},
         append(...children) {this.children.push(...children);},
         querySelectorAll() {return this.children;},
@@ -63,17 +63,21 @@ def _run_lifecycle(source: str) -> None:
       const elements = new Map();
       const $ = id => {if (!elements.has(id)) elements.set(id, node()); return elements.get(id);};
       const document = {querySelectorAll: () => [], createElement: node};
-      const explore = node(), controls = node(), grid = node(), belt = node();
+      const explore = node(), controls = node(), grid = node(), belt = node(), shelf = node();
       let mode = 'explore', restoreFocus = null, selected = null, selectedFocusUri = null;
-      let items = [], loading = false, loadError = '', refreshing = null;
+      let items = [], loading = false, building = false, loadError = '', refreshing = null;
       let requestEpoch = 0, libraryEpoch = 0, controlEpoch = 0;
       let detailAbort = null, refreshAbort = null, refreshTimer = null, controlTimer = null;
       let playPending = false, playController = null, controlPending = false;
       let pointers = new Map(), drag = null, libraryFingerprint = '', libraryProfileEpoch = null;
       let section = 'discover', page = 0, mapCovers = [], gridScrollTop = 0;
       let detailMotion = null, selectedMetadata = null, restoringCoverFocus = false, personalStatus = null;
+      let detailPage = "overview", pendingQueue = false, libraryView = "browse", restoreKeyboard = false;
+      let shelfItems = [], shelfIndex = 0, shelfDrag = null, panX = 0, panY = 0, zoom = 1;
+      let searchScroll = 0, moreScroll = 0, vinylController = null, undoToken = null, undoTimer = null;
+      const searchKeyboard = {close() {}};
       let played = 0;
-      const bridge = {setModal() {}, onPlayed() {played++;}};
+      const bridge = {setModal() {}, confirmPlayback:async()=>true, onPlayed() {played++;}};
       const collectionEditor = {close() {}};
       let renders = 0, capturedElement = null, capturedCover = null, cancelledDetailMotions = 0;
       function render() {renders++;} function renderDetailHero() {} function renderQuickLinks() {}
@@ -99,7 +103,7 @@ def _run_lifecycle(source: str) -> None:
     functions = "\n".join(_explorer_function(name) for name in (
         "close", "clearSelection", "backToBrowser", "refreshLibrary",
         "loadDetail", "playSelection", "setPlayDisabled", "formatTime",
-        "invalidateProfile", "acceptLibraryProfile",
+        "invalidateProfile", "acceptLibraryProfile", "friendlyError", "resetBrowser", "clearUndo",
     ))
     _run_explorer("\n".join((
         setup, functions,
@@ -382,7 +386,9 @@ def test_grid_exposes_the_whole_collection_and_restores_scroll_after_details():
         }; }
         const elements = new Map();
         const $ = id => {if (!elements.has(id)) elements.set(id, node()); return elements.get(id);};
-        const grid = node(), belt = node(), map = node();
+        const grid = node(), belt = node(), map = node(), shelf = node();
+        let libraryView = 'browse', detailPage = 'overview', restoreKeyboard = false, shelfDrag = null;
+        function clearUndo() {} function updateHeading() {}
         const document = {createElement: node, querySelectorAll: () => [...grid.children, ...belt.children]};
         function button(text, className, action) {return {...node(), className, click: action};}
         function artwork() {return node();}
@@ -393,13 +399,13 @@ def test_grid_exposes_the_whole_collection_and_restores_scroll_after_details():
         function clearSelection() {selected = null; $('explore-browser').hidden = false;}
         let mode = 'explore', layout = 'grid', selected = null, selectedFocusUri = null, playPending = false;
         let section = 'all', page = 2, gridScrollTop = 720, drag = null, mapCovers = [], movedUntil = 0;
-        let loading = false, loadError = '', zoom = 1, panX = 0, panY = 0;
+        let loading = false, building = false, loadError = '', zoom = 1, panX = 0, panY = 0;
         let selectedMetadata = null, detailMotion = null, restoringCoverFocus = false, personalStatus = null;
         const pointers = new Map(), searchKeyboard = {isOpen: () => false};
         const items = Array.from({length: 120}, (_, index) => ({uri: `spotify:album:${index}`, title: `Record ${index}`, sections: ['saved']}));
         function results() {return filterLibraryItems(items, {section, query: $('explore-search').value});}
         """,
-        _explorer_function("render"),
+        _explorer_function("render"), _explorer_function("coverButton"), _explorer_function("updateGridArrows"),
         _explorer_function("showDetail"),
         _explorer_function("backToBrowser"),
         """
@@ -558,6 +564,29 @@ def test_close_and_immediate_reopen_start_a_fresh_library_request():
       assert.equal(refreshing, null);
       assert.equal(timers.size, 1, 'only the current periodic refresh should remain scheduled');
     """)
+
+
+def test_rebuilding_library_still_shows_the_collection_it_was_sent():
+    _run_lifecycle("""
+      const first = refreshLibrary();
+      requests[0].resolve(response({building: true, sections: [{id: 'saved', items: [
+        {uri: 'spotify:album:cached', title: 'Cached album'}
+      ]}]}));
+      await first;
+      assert.equal(items[0].title, 'Cached album');
+      assert.equal(building, true);
+      assert.equal(timers.get(refreshTimer).delay, 3000);
+    """)
+
+
+def test_inactivity_never_closes_the_browser_during_play_or_collection_edits():
+    _run_explorer("\n".join((
+        "let mode = 'explore', playPending = true, controlPending = false, vinylController = null, closed = 0;",
+        "let saving = false; const collectionEditor = {isPending: () => saving};",
+        "function close() {closed++;}", _explorer_function("closeIfIdle"),
+        "closeIfIdle();assert.equal(closed, 0);playPending = false;saving = true;closeIfIdle();assert.equal(closed, 0);",
+        "saving = false;closeIfIdle();assert.equal(closed, 1);",
+    )))
 
 
 def test_building_library_retry_resumes_periodic_refresh_after_it_finishes():
@@ -786,3 +815,141 @@ def test_partial_queue_and_unavailable_vinyl_never_report_successful_playback():
       assert.equal(requests.length,1);
       assert.match($('detail-status').textContent,/Unavailable in the UK/);
     """)
+
+
+def test_library_search_includes_weekly_playlists_from_every_collection():
+    _run_explorer("\n".join((
+        """
+        const {filterLibraryItems} = lib;
+        const items = lib.buildLibraryItems({sections: [
+          {id:'made_for_you',items:[
+            {uri:'spotify:playlist:weekly',title:'Discover Weekly',quick_kind:'discover_weekly'},
+            {uri:'spotify:playlist:radar',title:'Release Radar',quick_kind:'release_radar'},
+            {uri:'spotify:playlist:mix',title:'Daily Mix 1',quick_kind:'mix'},
+          ]},
+          {id:'vinyls',items:[{uri:'spotify:album:record',title:'Owned album'}]},
+        ]});
+        let query = '';
+        const $ = () => ({value:query});
+        let libraryView = 'browse', section = 'made_for_you';
+        """,
+        _explorer_function("results"),
+        """
+        assert.equal(results().length,3,'For you includes all saved weekly playlists and mixes');
+        section = 'vinyls';
+        assert.equal(results().length,1);
+        libraryView='search';
+        for (query of ['Discover Weekly','Release Radar','Daily Mix 1','Owned album']) {
+          assert.deepEqual(results().map(item=>item.title),[query]);
+        }
+        libraryView='browse';
+        assert.deepEqual(results().map(item=>item.title),['Owned album'],'Back keeps the active section');
+        """,
+    )))
+
+
+@pytest.mark.parametrize("status", [200, 202])
+def test_library_play_waits_for_receiver_before_leaving_album(status):
+    _run_lifecycle(f"const status = {status};\n" + """
+      const prior = {trackId:'old',profileRevision:8};
+      bridge.getState=()=>prior;
+      let reconcile, observed;
+      bridge.confirmPlayback=options=>{observed=options;return new Promise(resolve=>{reconcile=resolve;});};
+      selected={uri:'spotify:album:owned',title:'White Pony'};
+      const playing=playSelection('spotify:track:chosen');
+      requests[0].resolve(response({status:status===202?'unconfirmed':'ok'},status));
+      await new Promise(setImmediate);
+      assert.equal(observed.prior,prior);
+      assert.equal(observed.item,selected);
+      assert.equal(observed.trackUri,'spotify:track:chosen');
+      assert.equal(observed.confirmed,status===200);
+      assert.equal(observed.signal,requests[0].options.signal);
+      assert.equal(played,0);
+      assert(playPending && $('detail-play').disabled);
+      await playSelection();
+      assert.equal(requests.length,1);
+      reconcile(false);
+      await playing;
+      assert.equal(played,0,'no sleeve flight without confirmation');
+      assert.equal(mode,'explore');
+      assert.equal(selected.title,'White Pony');
+      assert.equal($('detail-play').disabled,false);
+      assert.match($('detail-status').textContent,/not confirmed/);
+      assert.equal(requests.length,1,'do not resubmit a command with an unknown outcome');
+    """)
+
+
+def test_browser_removal_undo_is_listener_scoped_and_never_replays_add():
+    _run_lifecycle("\n".join((
+        _explorer_function("changeVinyl"), _explorer_function("undoNotice"),
+        """
+        let changes=0;
+        function inventoryChanged(){changes++;}
+        bridge.getProfile=()=>({epoch:'profile-a',revision:1});
+        bridge.acceptProfile=data=>data.profile_epoch==='profile-a';
+        selected={uri:'spotify:album:owned',title:'Owned record',sections:['vinyls']};
+        detailPage='facts';
+        await changeVinyl(false);
+        assert.equal(requests.length,0,'opening details cannot remove a record');
+        detailPage='confirm';
+        const removing=changeVinyl(false);
+        await changeVinyl(false);
+        assert.equal(requests.length,1);
+        assert.equal(requests[0].url,'/api/vinyls/remove');
+        assert.deepEqual(JSON.parse(requests[0].options.body),{uri:selected.uri,profile_epoch:'profile-a'});
+        requests[0].resolve(response({removed:true,undo_id:'undo-1',profile_epoch:'profile-a'}));
+        await removing;
+        assert.equal(changes,1);
+        assert.equal(selected,null);
+        assert.equal($('vinyl-undo-button').hidden,false);
+        const restoring=changeVinyl(true);
+        assert.equal(requests[1].url,'/api/vinyls/restore');
+        assert.deepEqual(JSON.parse(requests[1].options.body),{undo_id:'undo-1',profile_epoch:'profile-a'});
+        invalidateProfile();
+        assert(requests[1].options.signal.aborted);
+        requests[1].resolve(response({restored:true,profile_epoch:'profile-a'}));
+        await restoring;
+        assert.equal(changes,1,'late response cannot repopulate library');
+        assert.equal(undoToken,null);
+        assert.equal($('vinyl-undo').hidden,true);
+        await changeVinyl(true);
+        assert.equal(requests.length,2);
+        """,
+    )))
+
+
+def test_level_control_rejects_contact_vertical_motion_and_abandoned_drag():
+    _run_explorer("\n".join((
+        """
+        let mode='controls';
+        const sliderHolds={}, changes=[], listeners={};
+        const target={
+          addEventListener(type,fn){listeners[type]=fn;}, setPointerCapture(){},
+          getBoundingClientRect(){return {width:400};},
+        };
+        const slider={id:'controls-volume',value:54,parentElement:target,focus(){},addEventListener(){}};
+        const $=()=>slider, controls={querySelectorAll(){return [];}};
+        const bridge={setVolume(value){changes.push(value);}};
+        function paintLevel() {}
+        function event(x,y){return {clientX:x,clientY:y,pointerId:1,isPrimary:true,button:0,preventDefault(){}};}
+        """,
+        _explorer_function("settleSlider"), _explorer_function("installLevel"),
+        """
+        installLevel('volume');
+        const start=event(371,140);
+        listeners.pointerdown(start);
+        listeners.pointerup(start);
+        listeners.pointerdown(start);
+        listeners.pointermove(event(374,143));
+        listeners.pointermove(event(369,167));
+        listeners.pointermove(event(296,168));
+        listeners.pointerup(start);
+        assert.deepEqual(changes,[]);
+        listeners.pointerdown(start);
+        listeners.pointermove(event(331,142));
+        assert.deepEqual(changes,[44],'horizontal drag moves relative to the original volume');
+        listeners.pointercancel(start);
+        listeners.pointermove(event(311,143));
+        assert.deepEqual(changes,[44]);
+        """,
+    )))

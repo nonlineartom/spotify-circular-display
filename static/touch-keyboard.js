@@ -52,6 +52,35 @@
       return key;
     }
 
+    function doneKey() {
+      return keyButton(doneLabel, () => {
+        if(input) input.dispatchEvent(new Event("change", {bubbles:true}));
+        if(onDone) onDone();
+      }, "touch-key-done");
+    }
+
+    function numberPad(options) {
+      const keys = [..."123456789"].map(key => keyButton(key, () => edit(key)));
+      if (options.signed) {
+        keys.push(keyButton("−", () => {
+          if (!input) return;
+          input.focus({preventScroll:true});
+          input.setSelectionRange(0, input.value.startsWith("-") ? 1 : 0);
+          edit(input.value.startsWith("-") ? "" : "-");
+          input.setSelectionRange(input.value.length, input.value.length);
+        }, "", "Change sign"));
+      }
+      keys.push(keyButton("0", () => edit("0"), "number-zero"));
+      if (options.decimals) keys.push(keyButton(".", () => {
+        if (!input) return;
+        const rest = input.value.slice(0,input.selectionStart) + input.value.slice(input.selectionEnd);
+        if (!rest.includes(".")) edit(".");
+      }, "", "Decimal point"));
+      keys.push(keyButton("⌫", () => edit("Backspace"), "touch-key-backspace", "Backspace"),
+                keyButton("Clear", () => edit("Clear"), "number-clear"), doneKey());
+      element.replaceChildren(...keys);
+    }
+
     function render() {
       const rows = symbols
         ? [[..."1234567890"], ["-", "/", ":", "_", "(", ")", "&", "@", '"'], [".", ",", "?", "!", "'", "+", "#"]]
@@ -74,15 +103,19 @@
         keyButton(symbols ? "ABC" : "123", () => {symbols = !symbols; render();}, "touch-key-mode", symbols ? "Letters" : "Numbers and symbols"),
         keyButton("Space", () => edit(" "), "touch-key-space"),
         keyButton("Clear", () => edit("Clear")),
-        keyButton(doneLabel, () => {if(input) input.dispatchEvent(new Event("change", {bubbles:true})); if(onDone) onDone();}, "touch-key-done")
+        doneKey()
       );
       element.appendChild(actions);
     }
 
     return {
       open(field, options = {}) {
-        input = field; symbols = !!options.numeric; shifted = false; doneLabel = options.doneLabel || "Done";
-        element.hidden = false; render(); input.focus({preventScroll:true});
+        input = field; symbols = false; shifted = false; doneLabel = options.doneLabel || "Done";
+        element.hidden = false;
+        element.classList.toggle("number-pad", !!options.numeric);
+        if (options.numeric) numberPad(options);
+        else render();
+        input.focus({preventScroll:true});
       },
       close() {input = null; element.hidden = true;},
       isOpen() {return input !== null;},

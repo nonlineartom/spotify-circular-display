@@ -2,7 +2,7 @@
 """WLED ambient sync — mirror album-art colors and track progress on a WLED strip.
 
 While Spotify is playing, this service streams a full per-pixel buffer to WLED
-over UDP DRGB at a few Hz. The buffer is a gradient interpolated across the
+over UDP DRGB (DNRGB for long strips) at a few Hz. The buffer is a gradient interpolated across the
 extracted album-art palette, with a small "dim band" whose position along the
 strip reflects how far through the track we are.
 
@@ -14,6 +14,8 @@ on the device itself.
 
 Configuration is re-read from `config.json` every two seconds, so changes made
 via the kiosk's WLED setup UI take effect without a service restart.
+An optional Home Assistant feed overrides the gradient for one WLED device
+while the record spins. WLED_HUE_ALWAYS=1 extends it through pause and idle.
 """
 
 from __future__ import annotations
@@ -50,6 +52,10 @@ NOW_PLAYING_URL = os.environ.get(
 )
 WLED_UDP_PORT = 21324
 DRGB_PROTOCOL_ID = 2
+DRGB_MAX_PIXELS = 490
+# DNRGB adds a 16-bit start index, so longer strips are sent in several packets.
+DNRGB_PROTOCOL_ID = 4
+DNRGB_MAX_PIXELS = 489
 
 NOW_PLAYING_POLL_SECONDS = 2.0
 CONFIG_RELOAD_SECONDS = 2.0
@@ -625,6 +631,69 @@ def build_frame(
     return np.clip(np.rint(out), 0, 255).astype(np.uint8).tobytes()
 
 
+class HueFollow:
+    """Optional, non-blocking input from one Home Assistant sender.
+
+    Each datagram contains the protocol tag, Hue v1 light ID, RGB and
+    brightness. HUE0 means unavailable. Black is a valid HUE1 colour.
+    No Home Assistant or bridge credentials are needed on the display.
+    """
+
+    PACKET = struct.Struct("!4sHBBBB")
+    MAX_AGE = 16.0  # three missed five-second updates plus a little slack
+
+    def __init__(self, device_host, source_ip, light_id, port=21336):
+        self.host = device_host.lower()
+        self.source = source_ip
+        self.light_id = light_id
+        self.sock = None
+        self.updated = None
+        self.rgb = None
+        if not (self.host and source_ip and 1 <= light_id <= 65535):
+            return
+        try:
+            ipaddress.IPv4Address(source_ip)
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.sock.setblocking(False)
+            self.sock.bind(("", port))
+        except (ValueError, OSError) as exc:
+            self.close()
+            print(f"wled_sync: Hue input disabled: {exc}", flush=True)
+
+    def poll(self, now):
+        if self.sock is None:
+            return None
+        # Cap work per tick so a busy input cannot stall the motor.
+        for _ in range(16):
+            try:
+                data, peer = self.sock.recvfrom(self.PACKET.size + 1)
+            except OSError:
+                break
+            if peer[0] != self.source or len(data) != self.PACKET.size:
+                continue
+            tag, light, r, g, b, bri = self.PACKET.unpack(data)
+            if light != self.light_id or tag not in (b"HUE1", b"HUE0"):
+                continue
+            self.rgb = (tuple(round(c * bri / 255) for c in (r, g, b))
+                        if tag == b"HUE1" else None)
+            self.updated = now
+        if self.updated is None or now - self.updated > self.MAX_AGE:
+            return None
+        return self.rgb
+
+    def frame(self, device, rgb, spinning):
+        if not spinning or rgb is None or device["host"].lower() != self.host:
+            return None
+        gamma, scale = device["gamma"], device["brightness"]
+        pixel = bytes(round(255 * (c / 255) ** gamma * scale) for c in rgb)
+        return pixel * device["pixel_count"]
+
+    def close(self):
+        if self.sock is not None:
+            self.sock.close()
+            self.sock = None
+
+
 # ── UDP sender ───────────────────────────────────────────────
 
 
@@ -786,6 +855,16 @@ class HostAddressCache:
             thread.join(timeout=0.1)
 
 
+def _frame_packets(frame, timeout_seconds):
+    if len(frame) <= DRGB_MAX_PIXELS * 3:
+        return [struct.pack("BB", DRGB_PROTOCOL_ID, timeout_seconds) + frame]
+    return [
+        struct.pack(">BBH", DNRGB_PROTOCOL_ID, timeout_seconds, start)
+        + frame[start * 3:(start + DNRGB_MAX_PIXELS) * 3]
+        for start in range(0, len(frame) // 3, DNRGB_MAX_PIXELS)
+    ]
+
+
 class WledSender:
     def __init__(self, *, addresses=None, sock=None, clock=None):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) if sock is None else sock
@@ -812,6 +891,10 @@ class WledSender:
             print(f"wled_sync: {message}", flush=True)
             self._warn_log[host] = now
 
+    def prepare(self, host):
+        """Warm the background DNS cache without taking control of the strip."""
+        self._addresses.resolve(host)
+
     def send(self, host, frame, timeout_seconds):
         if not host:
             return False
@@ -821,14 +904,15 @@ class WledSender:
             self._warn(host, f"waiting for background DNS for {host}; other lights continue")
             return False
         timeout_seconds = _realtime_timeout(timeout_seconds)
-        packet = struct.pack("BB", DRGB_PROTOCOL_ID, timeout_seconds) + frame
+        packets = _frame_packets(frame, timeout_seconds)
         try:
-            self.sock.sendto(packet, (address, WLED_UDP_PORT))
-            self._sent_count += 1
+            for packet in packets:
+                self.sock.sendto(packet, (address, WLED_UDP_PORT))
+                self._sent_count += 1
             now = self._clock()
             self._record_send_gap(host, now, timeout_seconds)
             if host not in self._first_sent_hosts:
-                print(f"wled_sync: first DRGB packet sent ({len(packet)} bytes) to {host}:{WLED_UDP_PORT}", flush=True)
+                print(f"wled_sync: first frame sent ({len(packets)} packet(s), {sum(map(len, packets))} bytes) to {host}:{WLED_UDP_PORT}", flush=True)
                 self._first_sent_hosts.add(host)
                 if self._last_log_time == 0.0:
                     self._last_log_time = now
@@ -1041,6 +1125,17 @@ def _write_status(payload):
 # ── Main loop ────────────────────────────────────────────────
 
 
+def _send_idle_hue(sender, config, hue, rgb, always):
+    """Keep only the selected strip on Hue after the artwork renderer stops."""
+    if not always or rgb is None:
+        return False
+    for device in config["devices"]:
+        frame = hue.frame(device, rgb, True)
+        if frame is not None:
+            return sender.send(device["host"], frame, config["realtime_timeout_seconds"])
+    return False
+
+
 def main():
     print("wled_sync: starting", flush=True)
     config = load_config()
@@ -1051,6 +1146,13 @@ def main():
     tracker = PlaybackTracker()
     tracker.start()
     palette_worker = PaletteWorker()
+    hue = HueFollow(
+        os.environ.get("WLED_HUE_DEVICE", ""),
+        os.environ.get("WLED_HUE_SOURCE", ""),
+        _bounded_int(os.environ.get("WLED_HUE_LIGHT"), 0, 0, 65535),
+    )
+    always = os.environ.get("WLED_HUE_ALWAYS") == "1"
+    following = False
 
     config_loaded_at = time.monotonic()
     config_signature = None
@@ -1086,6 +1188,7 @@ def main():
     try:
         while True:
             now = time.monotonic()
+            hue_rgb = hue.poll(now)
 
             if now - config_loaded_at >= CONFIG_RELOAD_SECONDS:
                 config = load_config()
@@ -1119,6 +1222,14 @@ def main():
                     "spin_speed": round(spin_speed, 4),
                     "playback": tracker.diagnostics(),
                 }
+                if hue.host:
+                    status["hue_follow"] = {
+                        "device": hue.host, "light_id": hue.light_id,
+                        "listening": hue.sock is not None,
+                        "age_seconds": (round(now - hue.updated, 2)
+                                        if hue.updated is not None else None),
+                        "rgb": hue_rgb, "active": following, "always": always,
+                    }
                 status.update(sender.diagnostics())
                 _write_status(status)
                 last_status_write = now
@@ -1140,9 +1251,16 @@ def main():
                 rpm_factor = 1.0
                 paused_since = None
                 released_during_pause = False
-                last_send = 0.0
-                sender.reset_gap_tracking()
-                time.sleep(0.5)
+                following = _send_idle_hue(sender, config, hue, hue_rgb, always)
+                last_send = now if following else 0.0
+                if hue.host and not following:
+                    # Start mDNS during idle, before the first play frame.
+                    for device in config["devices"]:
+                        if device["host"].lower() == hue.host:
+                            sender.prepare(device["host"])
+                if not following:
+                    sender.reset_gap_tracking()
+                time.sleep(0.2 if following else 0.5)
                 continue
 
             requested_palette_key = palette_worker.cache_key(
@@ -1172,7 +1290,9 @@ def main():
                     )
                     target_palette_key = requested_palette_key
 
-            if target_palette is None or current_palette is None:
+            # Hue also works before the first album cover loads, or with no art.
+            if target_palette is None and hue_rgb is None:
+                following = False
                 time.sleep(0.2)
                 continue
 
@@ -1231,12 +1351,14 @@ def main():
             ):
                 if not released_during_pause:
                     print(
-                        f"wled_sync: paused for {now - paused_since:.0f}s; releasing WLED",
+                        f"wled_sync: paused for {now - paused_since:.0f}s; releasing artwork",
                         flush=True,
                     )
                     released_during_pause = True
                     sender.reset_gap_tracking()
-                time.sleep(0.5)
+                following = _send_idle_hue(sender, config, hue, hue_rgb, always)
+                last_send = now if following else 0.0
+                time.sleep(0.2 if following else 0.5)
                 continue
 
             # Keep the high cadence throughout the motor ramp and palette fade;
@@ -1256,7 +1378,16 @@ def main():
 
             # Reuse frames for devices with identical rendering parameters.
             frame_cache = {}
+            following = False
             for device in config["devices"]:
+                override = hue.frame(device, hue_rgb, always or is_playing or spin_speed > 0)
+                if override is not None:
+                    following = sender.send(
+                        device["host"], override, config["realtime_timeout_seconds"]
+                    )
+                    continue
+                if rendered_palette is None:
+                    continue
                 frame_key = (
                     device["pixel_count"],
                     device["reverse"],
@@ -1280,8 +1411,13 @@ def main():
                 sender.send(
                     device["host"], frame, config["realtime_timeout_seconds"]
                 )
+            if not frame_cache and not following:
+                # No art and the platter is stationary, or mDNS is pending.
+                time.sleep(0.1)
+                continue
             last_send = now
     finally:
+        hue.close()
         tracker.stop()
         palette_worker.stop()
         sender.close()

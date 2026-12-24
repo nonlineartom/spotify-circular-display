@@ -2,13 +2,17 @@
 
 import copy
 import re
+import secrets
 from datetime import date
 from urllib.parse import urlparse
 
 import requests
 from flask import jsonify, request
 
-from vinyl_library import ALBUM_URI, add_vinyl, load_vinyls, VinylCatalogError, VinylValidationError
+from vinyl_library import (
+    ALBUM_URI, VinylCatalogError, VinylValidationError, add_vinyl,
+    load_vinyls, remove_vinyl, restore_vinyl,
+)
 
 
 ALBUM_ID = re.compile(r"[A-Za-z0-9]{22}\Z")
@@ -113,6 +117,50 @@ def refresh_vinyl_crates(backend, context):
 
 
 def register_collection_routes(app, backend):
+    # Originals can include personal import notes. Keep undo entries local,
+    # bounded and tied to the same listener and catalogue as the removal.
+    undo = backend.BoundedTTLCache(8, 60)
+
+    @app.post("/api/vinyls/remove", defaults={"restore": False})
+    @app.post("/api/vinyls/restore", defaults={"restore": True})
+    @backend.owner_required
+    def vinyls_edit(restore):
+        data = backend._request_json_object()
+        if data is None:
+            return jsonify({"error": "Choose an album from Vinyl."}), 400
+        context = backend._library_request_context(data.get("profile_epoch"))
+        if context is None:
+            return backend._profile_changed_response()
+        path = backend.VINYLS_FILE
+        try:
+            with backend._crate_build_lock, backend._receiver_identity_lock:
+                if not backend._crate_context_is_current(context):
+                    return backend._profile_changed_response()
+                scope = (path, context["profile_epoch"])
+                if restore:
+                    key = data.get("undo_id")
+                    entry = undo.get((*scope, key)) if isinstance(key, str) else None
+                    if entry is None:
+                        return jsonify({"error": "Undo expired. You can add the record to Vinyl again."}), 410
+                    restore_vinyl(path, entry)
+                    undo.pop((*scope, key))
+                    result = {"restored": True}
+                else:
+                    entry = remove_vinyl(path, data.get("uri"))
+                    if entry is None:
+                        return jsonify({"removed": False, **backend._public_profile_context(context)})
+                    key = secrets.token_urlsafe(16)
+                    undo.set((*scope, key), entry)
+                    result = {"removed": True, "undo_id": key}
+                refresh_vinyl_crates(backend, context)
+        except VinylValidationError as error:
+            return jsonify({"error": str(error)}), 400
+        except VinylCatalogError as error:
+            return jsonify({"error": str(error)}), 409
+        except OSError:
+            return jsonify({"error": "The shared Vinyl collection could not be saved."}), 503
+        return jsonify({**result, **backend._public_profile_context(context)})
+
     @app.get("/api/vinyls/search")
     @backend.owner_required
     def vinyls_search():
@@ -164,7 +212,7 @@ def register_collection_routes(app, backend):
         if album.get("total_tracks") is not None:
             verified["spotify_total_tracks"] = album["total_tracks"]
         try:
-            with backend._crate_build_lock:
+            with backend._crate_build_lock, backend._receiver_identity_lock:
                 if not backend._crate_context_is_current(context):
                     return backend._profile_changed_response()
                 item, added = add_vinyl(backend.VINYLS_FILE, verified)

@@ -135,6 +135,36 @@ Diagnosis tip: the panel itself can be checked with
 dmesg — this one reports 10 contacts). If the kernel side is fine but the
 page sees `pointerType: "mouse"`, it's the compositor's emulation.
 
+## Every song is skipped and nothing plays ("failed retrieving aes key with code 1")
+
+**Symptom:** the display is visible in Spotify and accepts the cast, but no song
+starts. `journalctl -u go-librespot` repeats `Spotify refused the audio key (code 1)`.
+
+Spotify's servers are refusing to give the receiver the key that decrypts each song.
+Wi-Fi, pairing and the speaker are fine, and a restart does not help. Check for a
+Spotify outage first: on 2026-12-24 these refusals began within minutes of a spike in
+outage reports and cleared about an hour later with no change here. Spotify's own
+status page still said everything was operational, so check a user-report site too, and
+wait before changing anything.
+
+If songs play elsewhere and the refusals last after an outage has cleared, the account
+may have lost access. Spotify is reported to be phasing out this kind of receiver. See
+[go-librespot issue 279](https://github.com/devgianlu/go-librespot/issues/279).
+Spotify's own headless player for the Raspberry Pi is
+[Soloist](https://developer.spotify.com/documentation/soloist); this project does not
+support it yet.
+
+## The display drops off Wi-Fi and never comes back
+
+**Symptom:** the display is missing from Spotify until it is power cycled, and
+`journalctl -b -1 -u wpa_supplicant` repeats `Association request to the driver failed`.
+
+The Pi's Wi-Fi driver can get stuck after a failed move between access points and then
+refuse every reconnection. `spotify-network-watchdog` now reloads the driver after about
+three minutes if a saved network is in range but cannot be joined. If that has not
+helped after about fifteen minutes it reboots the Pi, at most once an hour. A router
+that is simply off triggers neither.
+
 ## Wi-Fi password popup appears over the kiosk (e.g. after a nightly router reboot)
 
 **Symptom:** in the morning the display shows a Linux Wi-Fi password prompt with
@@ -173,8 +203,8 @@ as a wrong key and ask an agent for a *new* secret (`GetSecrets` with `REQUEST_N
 activation fails with `no-secrets`, which **blocks autoconnect**. That block is not
 cleared by `autoconnect-retries`; only an explicit `nmcli connection up` clears it.
 
-So the load-bearing layer is the **`spotify-network-watchdog`**: while the network
-is down it keeps re-issuing `nmcli connection up` for the Wi-Fi profile. That uses
+So the load-bearing layer is the **`spotify-network-watchdog`**: while the Wi-Fi
+link is down it keeps re-issuing `nmcli device connect`. That uses
 the stored PSK (no prompt), reconnects within seconds of the AP returning, clears
 the `no-secrets` autoconnect block, and cancels NM's outstanding secret request —
 which dismisses any dialog an agent managed to draw. The Pi self-heals after a
@@ -217,11 +247,13 @@ sudo systemctl restart NetworkManager
 
 This is usually the Spotify Connect receiver failing to re-advertise after a
 confirmed network transition. The remediated `spotify-network-watchdog`
-debounces network state, reactivates the selected Wi-Fi device while offline and
-restarts **only the receiver** after the network has recovered. It performs no
+debounces network state and reconnects Wi-Fi only when the link or the router is
+gone. After an outage it restarts **only the receiver**, and only if that has not
+rejoined Spotify within about 40 seconds. It performs no
 boot-time restart and does not kill/restart the healthy Flask or graphical
 session. A legacy Raspotify fallback is attempted only when installed and the
-go-librespot health check actually fails.
+go-librespot health check actually fails. A receiver that nobody has paired yet
+is never restarted for having no session: pick Pi Display in Spotify once.
 
 Since 2026-07-19 the watchdog's "network up" check probes real DNS resolution
 of Spotify hosts rather than trusting route presence — a router reboot can
@@ -252,6 +284,43 @@ curl -fsS http://127.0.0.1:5000/api/health | jq
 # Kiosk is a graphical user unit, not a system unit:
 systemctl --user restart spotify-kiosk
 ```
+
+### IP address conflict (2026-10-26 → 2026-11-01)
+
+If the Pi answers ping but SSH intermittently returns "connection refused" and
+go-librespot logs `lookup ... on [::1]:53: connection refused` or `network is
+unreachable`, check for a duplicate address:
+
+```bash
+sudo journalctl -u NetworkManager --since -1h | grep "already in use"
+```
+
+From 2026-09-15 the Wi-Fi profile used a manual `192.168.68.74/22` with no
+router reservation. The Deco DHCP pool spans the whole /22, so it handed `.74`
+to a phone and later another device. NetworkManager's duplicate-address check
+then kept dropping the Pi's address, wiping `resolv.conf`, and the receiver
+never re-advertised. The Deco has also been seen offering addresses that are
+already in use (it offered `.65` while `EC:71:DB:03:48:78` held it).
+
+Since 2026-11-01 the profile is `ipv4.method auto` (static DNS retained), so
+NetworkManager declines a conflicting offer and takes a clean lease. Find the
+Pi with `pi5.local`; do not reintroduce a manual address. A Deco reservation of
+`.74` for the Wi-Fi MAC `88:a2:9e:e8:89:93` could not take effect because an
+FN-LINK device (`C0:09:25:AF:A1:C6`) still holds `.74`, so the Pi leases
+`192.168.68.95`. nginx was re-rendered for `.95` on 2026-11-01. Pin the
+reservation, the `pidisplay.brontide.media` A record and `lan_listen_address`
+in `deploy/lan-https.json` to the same address: the HTTPS pairing ingress
+works only when all three match, and `scripts/verify-lan-https.sh` checks DNS.
+
+To move the ingress to a new address without touching playback, render with
+`scripts/render_lan_https.py --require-files`, install the result over
+`/etc/nginx/sites-available/spotify-display-lan-https.conf`, then
+`nginx -t && systemctl reload nginx`. `install-lan-https.sh --activate` also
+restarts `spotify-display`, which this change does not need.
+
+Never retry for an address in a loop that reactivates the Wi-Fi connection or
+restarts go-librespot: a 2026-11-01 watcher waiting for `.74` did both every
+few minutes and stopped playback mid-song 23 times.
 
 Useful logs:
 
@@ -387,7 +456,8 @@ token; a 200 response means the proxy has accidentally inherited kiosk trust.
 
 Since 2026-07-19 the idle shelf no longer reverts to House picks merely
 because the receiver has no session: with nobody casting, the server falls
-back to the most recently authenticated **household** profile indefinitely
+back to the **household** member who listened last (or the most recently linked
+one after a restart) indefinitely
 (owner preference). House picks with an idle receiver therefore now means no
 valid household profile exists — check `/api/auth/status` below. Guest grants
 never persist this way, and an active but unlinked listener still sees House
@@ -428,3 +498,43 @@ inspect the service log without printing the username or any token.
   deliberately filtered appliance network.
 - Export redacted health counters to a local monitor, without exporting tokens,
   private library content or Wi-Fi credentials.
+
+## Wi-Fi is connected but the internet is down
+
+The watchdog leaves a link alone while the router answers, even when DNS or the
+internet is down. If the link is up but the router is silent, it reconnects
+after about 90 seconds, then backs off from 5 to 30 minutes.
+
+## Display frozen or web server not answering
+
+The watchdog restarts `spotify-display` when `/api/info` gives no reply for
+about five minutes, at most once every 30 minutes, and logs `web server has not
+answered`. A crashed page inside a running Chromium is not detected:
+
+```bash
+systemctl --user restart spotify-kiosk
+```
+
+## Memory limits have no effect
+
+If `cat /sys/fs/cgroup/cgroup.controllers` does not list `memory`, append
+`cgroup_enable=memory` to the single line in `/boot/firmware/cmdline.txt` and
+reboot.
+
+## Lights stay off after a reboot
+
+Installs made before 2026-12-22 did not enable the renderer when lights were
+added from the display:
+
+```bash
+sudo systemctl enable --now spotify-wled
+```
+
+## Phone pairing page unreachable after a power cut
+
+nginx retries every 15 seconds until the Pi has its LAN address. If it keeps
+failing, the address probably changed: compare `ip -4 address` with
+`lan_listen_address` in `deploy/lan-https.json`.
+
+HTTP 429 on a pairing link means that phone tried more than about six times in a
+minute. Wait a minute and use a fresh code.

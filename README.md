@@ -22,13 +22,12 @@ the last account that authorized the display.
 
 ## Highlights
 
-- A visible **Explore music** entry with a draggable, zoomable cover mosaic,
-  an optional grid, collection filters, search and album track selection.
-- **Discover** puts more albums from recently played artists first, alongside
-  house picks and your own collection. Opening a record never interrupts playback.
-- A **Controls** drawer for transport, seek, volume, brightness and album tracks,
-  plus an owner page for Spotify pairing, lighting and device health.
-- Delta-time 33⅓/45 RPM rotation with four-second motor ramps, artwork flips,
+- A shared **Library · Tracks · Controls** menu on the playing record.
+  Browse a shelf, grid or zoomable mosaic and search across the whole library.
+- A shared **Vinyl** collection with edition notes and reversible removal.
+- **Settings** for people, lighting and device health, with a touch keyboard on
+  the display and native fields on your phone.
+- 33⅓/45 RPM rotation on the graphics chip, with four-second motor ramps, artwork flips,
   return-to-zero pause and frame-time-based quality reduction.
 - Single-, two- and three-finger gestures for skip, pause, seek, volume, crate,
   tracklist and hardware display brightness.
@@ -36,7 +35,9 @@ the last account that authorized the display.
   non-overlapping polling fallback that preserves the last valid state through
   brief outages.
 - Synced LRCLIB lyrics with bounded caching, correct fractional LRC timestamps,
-  offsets, multiple timestamps and explicit loading/error states.
+  offsets, multiple timestamps and explicit loading/error states. Another
+  edition of the same song is used only when its length matches within two
+  seconds.
 - A receiver-aware, bounded private/house record crate and album track picker.
 - WLED rendering at vinyl speed with smooth pause ramp, failure grace, bounded
   configuration and per-device direction, phase, brightness and gamma.
@@ -53,12 +54,18 @@ the last account that authorized the display.
 
 ## Controls
 
+During playback the menu, arrows, times and next lyric hide after eight
+seconds without interaction. Tap the open artwork to bring them back.
+The centre tap, swipes and multi-touch gestures keep working throughout.
+
 | Input | Action |
 |---|---|
-| Explore music | Browse the cover mosaic or grid, search and choose a record |
-| Controls | Open visible playback controls, sliders, album tracks and Settings |
+| Library | Browse sleeves and playlists, search and inspect a record |
+| Tracks | Browse the playing album, choose a track or see more by the artist |
+| Controls | Transport, seek, volume, supported screen brightness and Settings |
+| Centre sleeve on the idle shelf | Play the selected record or playlist |
 | Center tap / Space | Play or pause |
-| Left/right edge tap, swipe or arrow key | Previous/next |
+| Left/right arrow, horizontal swipe or arrow key | Previous/next. A tap on a hidden arrow reveals it first |
 | Two-finger twist | Seek; one full turn is 60 seconds |
 | Two-finger vertical drag | Playback volume |
 | Two-finger tap | Play or pause |
@@ -73,41 +80,34 @@ The compositor must deliver native multi-touch pointer events. See
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md) if gestures arrive as a single mouse
 pointer.
 
-### Explore music
+### Library and playback
 
-Tap **Explore music** at the bottom of the display. The round-cover mosaic is
-inspired by a watch app launcher: covers grow towards the centre and shrink and
-draw closer together near the edge as you drag. Swipes coast gently and spring
-back at the collection boundary. Pinch or use **+ / −** to zoom, and **Centre** to
-return to the middle. Tap a cover to inspect it. **Grid** offers
-a labelled alternative, and the arrow buttons reveal more records. Both layouts
-keep the number of decoded covers bounded.
-Reduced Motion keeps covers equally sized and removes coasting. See
-[motion research and implementation notes](docs/WATCH_GRID_MOTION.md).
+On the idle shelf, slide to a record and tap the centre sleeve labelled
+**Tap to play**. In **Library**, a tap opens a preview and playback continues.
+Choose **Play album**, **Play playlist** or an album track to start it.
+**Add to queue** appends album tracks in order. Browse playlist tracks in Spotify.
+If the receiver takes time to respond, the display waits for a playback update.
+Check Spotify before retrying an unconfirmed request.
 
-**Discover** brings deeper cuts from artists you've played to the front, then
-house picks and recent listens. **Albums**, **Playlists** and **All records**
-keep familiar music easy to find (**All** shows everything). Search matches titles and artists within the
-selected collection. **Pick for me** opens a suggestion for inspection; it does
-not start music automatically.
+**All** puts recommendations first. **For you** includes personal mixes and
+weekly playlists. **Vinyl** is the shared [physical collection](docs/VINYLS.md).
+**More** opens other collections, **Surprise me** and the layout switcher.
+Recent listens and deeper cuts come from each linked household account's own
+history on this display. Guest and unlinked plays stay out of that history.
 
-**Vinyls** contains the physical record collection, with Spotify artwork and
-album links in both **Mosaic** and **Grid**. It is shared across listeners.
-Choose **Play album** to start a record or **Queue album** to append its tracks
-in order while the current music continues. Any unavailable album remains
-visible with an explanation. See the [vinyl inventory](docs/VINYLS.md) for
-collection setup and how to add more records.
+Use the magnifying glass to search titles and artists across collections.
+Matching records appear above the on-screen keys. Tap one or choose
+**Show results**. Unaccented spellings work, including "Bjork" for "Björk".
+Adding a physical record uses a separate Spotify search.
 
-Tap the search field to open the built-in touch keyboard: letters, numbers and
-symbols, Space, Backspace and Clear are all on screen. Matching records appear
-above the keys; tap one for details or **Show records** to return to the covers.
-No physical keyboard is needed. Search also matches unaccented spellings such as
-"Bjork" for "Björk".
+**Shelf** centres one sleeve, **Grid** shows labelled rows and **Mosaic**
+lets you drag or pinch around a collection. In Mosaic, use **+ / −** to zoom
+and **Centre** to return to the middle. Reduced Motion keeps covers equally
+sized and removes coasting. See [motion notes](docs/WATCH_GRID_MOTION.md).
 
-Use **Play album / Play playlist** to start a collection, or choose an individual
-track from an album. Playlist track browsing remains in Spotify. Discovery uses
-the existing shared library and recent listening history; this is not a general
-Spotify catalogue search.
+In **Controls**, drag horizontally to change volume or screen brightness,
+or step by five points using **− / +**. A single tap on a level track leaves
+the value alone. The song's seek bar still accepts a direct tap.
 
 ## Architecture
 
@@ -138,7 +138,9 @@ The project is a home-LAN appliance, not an Internet-facing service.
   diagnostics require the loopback kiosk or owner authorization.
 - A remote owner can authenticate with `Authorization: Bearer`,
   `X-Owner-Token`, or `POST /api/auth/owner` when `OWNER_TOKEN` or
-  `security.owner_token` is configured.
+  `security.owner_token` is configured. Once `public_base_url` is HTTPS, signing
+  in to `/owner` over plain http from another device is refused, because browsers
+  discard the secure cookie. Use Settings on the display itself.
 - Browser mutations enforce same-origin checks and bounded rate limits.
 - Do not port-forward the Flask/Waitress port. Use HTTPS and one configured
   public origin for any remote OAuth callback.
@@ -197,8 +199,9 @@ full release gate can run on the appliance; they consume disk only and are not
 loaded by production services. Omit it for a minimal install after an already
 validated release. By default setup installs and enables candidate units but
 does not reboot or stop the running receiver/kiosk. On an existing appliance,
-use `STAGED_INSTALL=1`: it preserves service enablement, graphical-session
-links, Wi-Fi settings and display power policy until the documented cutover.
+use `STAGED_INSTALL=1`: it collects the candidate receiver and units in
+`build/staged-install/` and leaves the live ones, service enablement, Wi-Fi
+settings and display power policy alone until the documented cutover.
 
 ### 3. Validate before reboot/cutover
 
@@ -244,8 +247,14 @@ DISPLAY_BACKEND=pygame ./setup.sh      # lightweight renderer
 DISPLAY_PORT=5050 ./setup.sh           # non-default HTTP port
 TOUCH_ROTATION=0 ./setup.sh            # panel mounted opposite the default 180 degrees
 INSTALL_TEST_DEPS=1 ./setup.sh         # pytest + Node release gate
-STAGED_INSTALL=1 ./setup.sh            # preserve live service/host policy state
+STAGED_INSTALL=1 ./setup.sh            # stage files only; live services untouched
+DATA_DIR=/home/pi/spotify-display-data ./setup.sh  # keep records and House picks across releases
 ```
+
+Setup remembers `DATA_DIR`, `DISPLAY_BACKEND`, `DISPLAY_PORT`,
+`ENABLE_GPIO_BUTTONS` and `TOUCH_ROTATION` in `/etc/spotify-display/install.env`;
+pass an option again only to change it. The Python environment is rebuilt only
+when `requirements.lock`, the Python version or the directory changes.
 
 The known `0712:000a` Waveshare controller reports both touch axes opposite the
 panel's normal mounting, so setup defaults `TOUCH_ROTATION` to `180`. Accepted
@@ -271,9 +280,10 @@ private operator acceptance notes.
 | `spotify-display.service` | Waitress/Flask API and web assets |
 | `spotify-kiosk.service` | Chromium graphical user service |
 | `spotify-pygame.service` | Alternative graphical user service |
-| `spotify-network-watchdog.service` | Debounced link recovery |
+| `spotify-radio.service` | Interdimensional Radio; replaces the kiosk until it is closed |
+| `spotify-network-watchdog.service` | Debounced link, receiver and web-server recovery |
 | `spotify-wled.path` | Activates WLED when configuration changes |
-| `spotify-wled.service` | Optional LED renderer |
+| `spotify-wled.service` | Optional LED renderer; exits at once while WLED is off |
 | `spotify-buttons.service` | Optional non-root Pi 5 GPIO handler |
 
 Common diagnostics:
@@ -319,9 +329,13 @@ register that exact callback with Spotify:
 Generate a token with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`.
 `config.json` must remain mode `0600`.
 
-Open **Controls → Settings** on the display to manage its current library,
-create a guest pairing QR/link and adjust lighting. Text and numeric lighting
-fields open a built-in touch keyboard. QR codes are generated locally.
+Open the gear in **Controls**. **People** lists linked libraries, pairing and
+guest access. **Lights** holds the sync switch and individual light settings.
+**Device** shows service health and touch shortcuts. QR codes are generated
+locally. Pairing success is tied to the link on screen. To invite a guest,
+have them first select Pi Display in Spotify. The server protects an existing
+household profile against conversion to a temporary guest. Disconnecting a
+profile also removes that listener's local history.
 Remote owner access remains subject to the configured owner authentication and
 LAN HTTPS policy; the display itself is the primary settings entry point.
 
@@ -369,15 +383,18 @@ falls back to House picks until it is linked again.
 The last authenticated receiver session remains selected while playback is
 stopped so its listener can choose the next record from the crate. For a shared
 venue, use explicit guest links for visitors and disconnect household profiles
-that should no longer remain available; receiver outage, session disconnect or
-invalid identity clears to House picks immediately.
+that should no longer remain available. A brief receiver stall (about six
+seconds) keeps the current listener. After a longer outage or a session
+disconnect, the idle shelf deliberately shows the household member who listened
+last, or the most recently linked one after a restart. Guest libraries are never
+shown this way.
 
 The TLS reverse proxy **must** preserve the public Host header (for nginx,
 `proxy_set_header Host $host`) and should allow only `/pair/`, `/join`,
 `/login`, `/callback` and `/connect` for the phone flow. Do not proxy `/api/`
 unless remote administration is a deliberate, separately tested choice: a
-proxy that sends its backend Host as `127.0.0.1` is indistinguishable from the
-trusted local kiosk. Verify the public origin returns 401 or 404—not 200—for
+proxy that sends its backend Host as `127.0.0.1` without any `X-Forwarded-*`,
+`Forwarded` or `Via` header is indistinguishable from the trusted local kiosk. Verify the public origin returns 401 or 404—not 200—for
 `/api/auth/status` without an owner token.
 
 An auditable LAN-only nginx implementation is included at
@@ -389,6 +406,45 @@ HTTP listener, ACME client, tunnel or WAN path. Follow the staged procedure in
 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md#4a-lan-only-https-pairing-ingress);
 rendering is the default and live activation always requires an explicit
 `--activate`.
+
+## Home Assistant voice handover
+
+The separate voice bridge in the household Home Assistant repository sends
+**resume Spotify on the Pi Display** through `scripts/resume_spotify.py`.
+It restores the explicitly configured household receiver login when another
+listener last used Connect, then calls the owner-only
+`POST /api/playback/transfer` endpoint. The endpoint transfers the existing
+Spotify session with `play: true` and confirms its destination; it does not
+start a new album or replace the queue. Guests can continue to cast normally.
+
+This feature is opt-in through `config.json`:
+
+```json
+"spotify_handover": {
+  "account_id": "YOUR_LINKED_HOUSEHOLD_ACCOUNT_ID",
+  "receiver_credentials_file": "/home/admin/spotify-display-data/voice-receiver.json"
+}
+```
+
+The credentials file contains the matching receiver's `credentials` object
+from `go-librespot/state.json`, provisioned while that account is connected.
+Keep it outside the release directory with mode `0600`; never commit it.
+The helper first asks `POST /api/playback/transfer/preflight` whether the
+household link can work, so an expired link never interrupts whoever is
+listening. It preserves the receiver device ID and volume, backs up its previous
+state beside that file, and restores it if the login fails or Spotify refuses
+the transfer. The appliance user needs passwordless permission to stop, start
+and `reset-failed` `go-librespot.service`. If the helper is killed part-way, the
+network watchdog starts the receiver again. The helper currently targets the
+standard loopback display port, 5000.
+
+The linked profile needs `user-read-playback-state` and
+`user-modify-playback-state`. Enabling this setting includes those scopes at
+its next pairing. Existing grants that already have both scopes need no new
+login. A Spotify-revoked grant or receiver credential still requires pairing
+again; temporary connectivity failures do not erase saved receiver credentials.
+A receiver logged in as an unlinked guest correctly shows House picks even
+when a different household profile remains saved.
 
 ## Idle weather backdrops
 
@@ -444,6 +500,9 @@ To use another place, or to turn the forecast off, add to `config.json`:
 "weather": {"name": "York", "latitude": 53.959, "longitude": -1.0815, "enabled": true}
 ```
 
+Set `latitude` and `longitude` together; if either is missing the default
+location is used. `name` is optional and is only a label.
+
 The mock display (`scripts/run_mock_display.py`) serves a scripted day of
 windy rain, light rain, overcast, dusk, a clear night, night fog, dawn and sun.
 
@@ -478,6 +537,12 @@ See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for the report format, permissions
 and power diagnostics.
 
 ## WLED
+
+In **Settings → Lights**, select a light to tune it or choose **Add a light**
+to find a device or enter it manually. Changes take effect on **Save changes**.
+Removing the last device switches sync off. If another screen saves first,
+the display keeps your draft and offers to reload the saved list. Note any
+edits you want to reapply before choosing **Discard & reload**.
 
 The kiosk requests WLED discovery only while idle. Its single-flight scanner is
 dormant without recent setup demand, caps each LAN batch at 512 total probes and
@@ -516,6 +581,20 @@ Per-device bounds are `phase_offset` -1..1 turns, `brightness` 0.05..1 and
 once per identical strip. Runtime health is published atomically as schema v1
 at `/run/spotify-display/wled-status.json`.
 
+One WLED device can follow a Philips Hue light instead of the record's colours.
+Home Assistant sends that light's colour to the display over UDP port 21336; the
+display needs no bridge or Home Assistant credentials. Set these on
+`spotify-wled.service` with a systemd drop-in:
+
+| Setting | Meaning |
+|---|---|
+| `WLED_HUE_DEVICE` | Host of the WLED device, as written in `config.json` |
+| `WLED_HUE_SOURCE` | IPv4 address of the sender; anything else is ignored |
+| `WLED_HUE_LIGHT` | Hue light number |
+| `WLED_HUE_ALWAYS` | `1` keeps following while paused or idle |
+
+The device returns to the record's colours 16 seconds after the feed stops.
+
 ## GPIO
 
 `rpi-lgpio` provides Pi 5-compatible RPi.GPIO semantics. Buttons are wired from
@@ -541,7 +620,15 @@ venv/bin/python scripts/check_inline_js.py templates/index.html templates/join.h
 ./scripts/validate.sh
 ```
 
-For deterministic browser checks without a Spotify account or receiver:
+On a development machine with Python Playwright and Chromium installed, run
+the optional touch and phone checks. Both use disposable test data.
+
+```bash
+python3 scripts/check_display_ui.py --screenshots /tmp/display-preview
+python3 -m pytest -q tests/owner_browser.py
+```
+
+For manual browser checks without a Spotify account or receiver:
 
 ```bash
 MOCK_DISPLAY_PORT=5105 python3 scripts/run_mock_display.py

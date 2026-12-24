@@ -39,6 +39,7 @@ go-librespot/state.json
 go-librespot/credentials.json
 /index.html
 recently_spun.json
+radio_ratings.json
 
 # Per-device LAN HTTPS settings and rendered nginx output
 deploy/lan-https.json
@@ -51,3 +52,4 @@ docs/LIVE_*.md
 docs/AUDIT_2026-09-12.md
 docs/WLED_DROPOUT_FIX_2026-09-12.md
 TODO_RELEASE_POLISH.md
+/venv

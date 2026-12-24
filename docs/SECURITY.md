@@ -30,7 +30,11 @@ HID report.
 
 The local kiosk is treated as owner only when its remote address is loopback
 and Host is `localhost`, `127.0.0.0/8` or `::1`. Requiring both prevents a web
-page using a DNS-rebound hostname from inheriting loopback trust.
+page using a DNS-rebound hostname from inheriting loopback trust. A request that
+carries `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`
+or `Via` is never treated as the kiosk. Waitress strips those headers by default,
+so `serve.sh` passes `--no-clear-untrusted-proxy-headers`; keep that flag. The
+headers are only ever used to refuse trust.
 
 Remote owner calls require a long random token from `OWNER_TOKEN` or
 `security.owner_token`. It can be supplied as either:
@@ -50,6 +54,11 @@ value with:
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 ```
 
+Once `public_base_url` is HTTPS the session cookie is `Secure`, which browsers
+discard on a plain-HTTP page. Signing in at `http://<pi>:5000/owner` from another
+device is then refused with an explanation. Use Settings on the display itself.
+Header-token clients are unaffected.
+
 There is intentionally no default/shared password. If no owner token is
 configured, non-loopback owner access is unavailable.
 
@@ -63,7 +72,11 @@ owner-approved flow:
    human-typeable token expires after 10 minutes. The token lookup is stored as
    a digest; the kiosk retains only the expiring URL in process memory so it can
    render the same prompt.
-2. The URL can be consumed once. Consumption permits one OAuth initiation for
+   Turning on `spotify_handover` or `allow_web_api_control_fallback` additionally
+   requests Spotify playback read/control scopes. Handover asks only household
+   accounts for them, never guests.
+2. The URL can be consumed once, and only by a GET: link previews that probe
+   with HEAD get 405 and do not spend it. Consumption permits one OAuth initiation for
    at most 5 minutes and cannot be promoted to owner scope by query parameters.
 3. OAuth uses one-time `state`, PKCE S256 and a 10-minute flow lifetime. The
    captured receiver alias and random process-local epoch must still match at
@@ -87,9 +100,28 @@ owner-approved flow:
 A valid stopped receiver session intentionally retains its selected profile so
 the listener can launch the next record locally. Shared or public venues should
 use explicit guest links with a short TTL for visitors and deliberately
-disconnect household profiles that should no longer be retained. A receiver
-outage, 204/session disconnect, invalid username or expired grant selects no
-private profile.
+disconnect household profiles that should no longer be retained.
+
+One slow, refused or malformed receiver reply does not change the listener. The
+last verified identity is held for about six seconds of continuous failure, so
+an in-progress phone link or open shelf survives a brief stall. A definitive
+reply (no session, or a different username) takes effect at once, even inside
+that window.
+
+After a longer outage, a 204 or a session disconnect there is no listener, and
+the idle shelf then **deliberately shows a household library**: the household
+member who listened last since the service started, or else the most recently
+linked one. This is an owner preference, not a fail-closed state. Anyone at the
+display can browse that shelf while nobody is connected. If that is not
+acceptable, disconnect household profiles and use guest links; guest grants are
+never shown this way. An active but unlinked listener, or an expired grant,
+gets House picks only.
+
+Listening history (**Recently spun** and **Deeper cuts**) is recorded only for
+linked household accounts, kept separately for each one in the local
+`recently_spun.json` (mode `0600`, at most 40 albums each), returned only with
+that account's own crate, and erased when the account is disconnected. Guests and
+unlinked listeners are never recorded.
 
 The public now-playing and SSE surfaces expose only `profile_state` and the
 opaque epoch. They do not return the receiver username, Spotify user ID,
@@ -141,7 +173,8 @@ issuance credentials do not belong in this repository or nginx configuration.
   brightness gestures have a higher but bounded allowance; administrative
   mutation is stricter.
 - Public SSE connections are atomically capped so slow clients cannot occupy all
-  Waitress workers. Polling remains the browser fallback.
+  Waitress workers. One slot is reserved for the local kiosk, and a reloaded
+  kiosk page replaces its own oldest stream. Polling remains the browser fallback.
 - Framing and content sniffing are disabled by response headers; the content
   security policy remains compatible with the kiosk's local inline renderer.
 

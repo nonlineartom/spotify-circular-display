@@ -15,6 +15,7 @@ Restart=on-failure
 RestartSec=15
 TimeoutStopSec=15
 Environment=KIOSK_USER=@APP_USER@
+Environment=DISPLAY_PORT=@DISPLAY_PORT@
 Environment=SPOTIFY_STATE_FILE=/run/spotify-display/spotify-state.json
 UMask=0007
 PrivateTmp=true

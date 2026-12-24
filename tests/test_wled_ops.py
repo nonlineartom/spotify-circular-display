@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import threading
 import time
+import types
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -159,6 +160,14 @@ def test_onevent_uses_locked_atomic_runtime_state(tmp_path):
     assert not list(tmp_path.glob(".spotify-state-*"))
 
 
+def test_onevent_never_imports_from_the_directory_it_runs_in(tmp_path):
+    # The watchdog runs it as root there, and the web server can write there.
+    (tmp_path / "json.py").write_text("open('imported', 'w').close()\nraise SystemExit\n")
+    env = os.environ | {"SPOTIFY_STATE_FILE": str(tmp_path / "state.json"), "PLAYER_EVENT": "network_down"}
+    subprocess.run(["bash", str(ROOT / "onevent.sh")], env=env, cwd=tmp_path, check=True)
+    assert not (tmp_path / "imported").exists()
+
+
 def test_service_templates_render_without_tokens_or_graphical_cycle():
     replacements = {
         "@APP_USER@": "pi",
@@ -260,14 +269,6 @@ def test_renderer_escapes_single_path_directives_for_systemd(tmp_path):
     assert "PathChanged=/home/pi/My\\x20Display/config.json" in path_unit
 
 
-def test_watchdog_initial_sample_does_not_restart_receiver():
-    source = (ROOT / "network_watchdog.sh").read_text()
-    assert 'initial network state=$network_state; no boot-time restart performed' in source
-    assert 'observed" != "$network_state' in source
-    assert 'systemctl restart spotify-display' not in source
-    assert "pkill -f" not in source
-
-
 def test_graphical_launcher_waits_for_web_readiness_not_receiver_health():
     source = (ROOT / "display-launch.sh").read_text()
     assert '"${SPOTIFY_DISPLAY_URL}/api/info"' in source
@@ -276,7 +277,6 @@ def test_graphical_launcher_waits_for_web_readiness_not_receiver_health():
 
 def test_setup_requires_hashed_lockfile_for_dependencies():
     source = (ROOT / "setup.sh").read_text()
-    assert 'python3 -m venv --clear "$PROJECT_DIR/venv"' in source
     assert "requirements.lock is missing" in source
     assert "--require-hashes" in source
     assert '-r "$PROJECT_DIR/requirements.lock"' in source
@@ -288,7 +288,6 @@ def test_setup_requires_hashed_lockfile_for_dependencies():
 
 def test_setup_scopes_touch_calibration_to_the_waveshare_touchscreen():
     source = (ROOT / "setup.sh").read_text()
-    assert 'TOUCH_ROTATION="${TOUCH_ROTATION:-180}"' in source
     assert '180) TOUCH_CALIBRATION_MATRIX="-1 0 1 0 -1 1"' in source
     assert 'TOUCH_ROTATION must be 0, 90, 180 or 270' in source
 
@@ -466,6 +465,30 @@ def test_named_hosts_resolve_once_not_per_datagram(cache_factory, sender_factory
     assert lookups == ["lamp.local"]
     assert sender.sock.sent == [("192.168.24.95", wled_sync.WLED_UDP_PORT)] * 50
     assert sender.sock.blocking is False
+
+
+@pytest.mark.parametrize("pixels", [1, 46, 162, 490])
+def test_short_strips_keep_the_single_drgb_packet(sender_factory, pixels):
+    sender = sender_factory()
+    frame = bytes(range(256)) * 6
+    frame = frame[:pixels * 3]
+    assert sender.send("192.168.24.67", frame, 2)
+    assert sender.sock.packets == [b"\x02\x02" + frame]
+
+
+@pytest.mark.parametrize("pixels", [491, 978, 979, 2048])
+def test_long_strips_are_split_into_indexed_packets(sender_factory, pixels):
+    sender = sender_factory()
+    frame = np.random.default_rng(1).integers(0, 256, pixels * 3, dtype=np.uint8).tobytes()
+    assert sender.send("192.168.24.67", frame, 2)
+    strip = bytearray(pixels * 3)
+    for packet in sender.sock.packets:
+        assert packet[:2] == b"\x04\x02"
+        assert len(packet) <= 4 + 489 * 3
+        start = int.from_bytes(packet[2:4], "big") * 3
+        strip[start:start + len(packet) - 4] = packet[4:]
+    assert bytes(strip) == frame
+    assert sender.diagnostics()["udp_datagrams_queued"] == len(sender.sock.packets)
 
 
 def test_literal_ip_hosts_are_never_resolved(cache_factory, sender_factory):
@@ -649,3 +672,279 @@ def test_mdns_device_names_are_accepted_in_config():
     })
     assert [d["host"] for d in devices] == ["192.168.24.67", "lamp.local"]
     assert [d["pixel_count"] for d in devices] == [46, 162]
+
+
+def run_watchdog(tmp_path, *, active=(), failed=(), marker=False, ticks=8,
+                 dns_down=(), wifi_state="100 (connected)", gateway=True, session=True,
+                 paired=True, web="answers", in_range=(), adapter=True, uptime=7200, **settings):
+    """Run the real watchdog loop against stubbed system commands.
+
+    dns_down lists the loop numbers (0 also covers the start-up probe) in which
+    Spotify's hosts do not resolve; in_range lists the SSIDs the adapter can see.
+    adapter=False makes the Wi-Fi adapter vanish after the first loop.
+    """
+    commands = tmp_path / "bin"
+    commands.mkdir()
+    calls, swap = tmp_path / "calls", tmp_path / "marker"
+    calls.write_text("")
+    if marker:
+        swap.touch()
+    stubs = {
+        "ip": """
+case "$*" in
+  "route get"*) echo "1.1.1.1 dev wlan0";;
+  "route show default") echo "default via 192.0.2.1 dev wlan0";;
+  "-4 route show default dev wlan0") echo "default via 192.0.2.1 proto dhcp";;
+esac""",
+        "getent": f"""
+case " {' '.join(map(str, dns_down))} " in
+  *" $(wc -l < "{tmp_path}/ticks" | tr -d ' ') "*) exit 2;;
+esac""",
+        "ping": f"exit {0 if gateway else 1}",
+        "nmcli": f"""
+case "$*" in
+  *"device status") [ {int(adapter)} = 1 ] || [ ! -s "{tmp_path}/ticks" ] && echo "wlan0:wifi";;
+  "-g SSID device wifi list"*) printf '%s\\n' {' '.join(f"'{ssid}'" for ssid in in_range)};;
+  "-g UUID,TYPE connection show") printf '%s\\n' "id-lan:802-3-ethernet" "id-wifi:802-11-wireless";;
+  "-g 802-11-wireless.ssid connection show id-wifi") echo "Home net";;
+  "-g GENERAL.STATE device show wlan0") echo "{wifi_state}";;
+  *"device connect wlan0") echo "wifi connect" >> "{calls}";;
+esac""",
+        "ss": 'echo "users:((pid=42,fd=9))"' if session else "exit 0",
+        "curl": "case \"$*\" in */api/info) exit %d;; esac"
+                % {"answers": 0, "hangs": 28}[web],
+        "pkill": f'echo "$*" >> "{tmp_path}/pkill"; exit 1',
+        "timeout": 'shift; exec "$@"',
+        "systemctl": f"""
+case "$1" in
+  is-active) case " {' '.join(active)} " in *" $3 "*) exit 0;; esac; exit 3;;
+  is-failed) case " {' '.join(failed)} " in *" $3 "*) exit 0;; esac; exit 1;;
+  show) echo 42;;
+  list-unit-files) echo "$2 enabled";;
+  start|restart|reset-failed) echo "$1 $2" >> "{calls}";;
+  reboot) echo reboot >> "{calls}";;
+esac""",
+        "systemd-run": f'echo "reload ${{@: -1}}" >> "{calls}"',
+        # Each tick is one loop; stop the script after the last of them.
+        "sleep": f'echo x >> "{tmp_path}/ticks"; [ "$(wc -l < "{tmp_path}/ticks")" -lt {ticks} ] || kill "$PPID"',
+    }
+    (tmp_path / "ticks").write_text("")
+    (tmp_path / "uptime").write_text(f"{uptime}.12 99.0\n")
+    driver, module = tmp_path / "net/wlan0/device/driver", tmp_path / "brcmfmac"
+    driver.mkdir(parents=True)
+    module.mkdir()
+    (driver / "module").symlink_to(module)
+    # An unpaired go-librespot writes the same file with empty credentials.
+    (tmp_path / "state.json").write_text(json.dumps({
+        "device_id": "abc", "credentials": {"username": "", "data": "c2VjcmV0" if paired else None},
+    }, indent=1))
+    for name, body in stubs.items():
+        (commands / name).write_text("#!/bin/bash\n" + body + "\n")
+        (commands / name).chmod(0o755)
+    subprocess.run(["bash", str(ROOT / "network_watchdog.sh")], timeout=30, capture_output=True,
+                   env={"PATH": f"{commands}:/usr/bin:/bin", "SWAP_MARKER": str(swap),
+                        "SPOTIFY_STATE_FILE": str(tmp_path / "playback.json"),
+                        "RECEIVER_STATE_DIR": str(tmp_path),
+                        "SYS_NET_DIR": str(tmp_path / "net"),
+                        "UPTIME_FILE": str(tmp_path / "uptime")}
+                   | {name: str(value) for name, value in settings.items()})
+    return calls.read_text().split("\n")[:-1], swap.exists()
+
+
+GO = "go-librespot.service"
+
+
+def test_watchdog_revives_a_failed_receiver_once_per_backoff(tmp_path):
+    calls, _ = run_watchdog(tmp_path, failed=[GO])
+    assert calls == [f"reset-failed {GO}", f"start {GO}"]
+
+
+def test_watchdog_finishes_an_abandoned_handover(tmp_path):
+    calls, marker = run_watchdog(tmp_path, marker=True)
+    assert f"start {GO}" in calls and not marker
+
+
+def test_watchdog_leaves_deliberate_stops_and_the_fallback_alone(tmp_path):
+    assert run_watchdog(tmp_path)[0] == []
+    other = tmp_path / "fallback"
+    other.mkdir()
+    assert run_watchdog(other, active=["raspotify.service"], failed=[GO])[0] == []
+
+
+DISPLAY = "spotify-display.service"
+
+
+def test_receiver_nobody_has_paired_yet_is_not_restarted(tmp_path):
+    assert run_watchdog(tmp_path, active=[GO], session=False, paired=False)[0] == []
+    paired = tmp_path / "paired"
+    paired.mkdir()
+    assert run_watchdog(paired, active=[GO], session=False, ticks=5)[0] == [f"restart {GO}"]
+
+
+def test_wifi_prompt_cleanup_uses_names_the_kernel_can_match(tmp_path):
+    run_watchdog(tmp_path, active=[GO], dns_down=[0, 1], ticks=2, gateway=False,
+                 wifi_state="30 (disconnected)", KIOSK_USER=os.environ.get("USER", "root"))
+    patterns = [line.split() for line in (tmp_path / "pkill").read_text().splitlines()]
+    assert {pattern[-1] for pattern in patterns} == {"nm-connection-editor"[:15], "nm-applet"}
+    # Exact process names for one user only, never a command-line search.
+    assert all(pattern[0] == "-u" and pattern[2] == "-x" and len(pattern) == 4 for pattern in patterns)
+
+
+def test_watchdog_does_nothing_while_everything_is_healthy(tmp_path):
+    assert run_watchdog(tmp_path, active=[GO, DISPLAY])[0] == []
+
+
+def test_dns_outage_leaves_a_working_wifi_link_alone(tmp_path):
+    calls, _ = run_watchdog(tmp_path, active=[GO], dns_down=range(20), ticks=12)
+    assert calls == []
+
+
+def test_disconnected_wifi_is_retried_on_every_failed_check(tmp_path):
+    calls, _ = run_watchdog(tmp_path, active=[GO], dns_down=range(20), ticks=5,
+                            wifi_state="30 (disconnected)", gateway=False)
+    assert calls == ["wifi connect"] * 5
+
+
+STUCK = {"active": [GO], "dns_down": range(40), "wifi_state": "30 (disconnected)", "gateway": False}
+
+
+def test_wifi_that_cannot_join_a_visible_network_gets_its_driver_reloaded(tmp_path):
+    calls, _ = run_watchdog(tmp_path, ticks=11, in_range=["Neighbour", "Home net"], **STUCK)
+    retries = ["wifi connect"] * 4
+    assert calls == [*retries, "reload brcmfmac", *retries, "reload brcmfmac", "wifi connect"]
+
+
+@pytest.mark.parametrize("uptime,reboots", [(7200, 1), (600, 0)])
+def test_wifi_that_stays_stuck_reboots_once_but_never_soon_after_boot(tmp_path, uptime, reboots):
+    calls, _ = run_watchdog(tmp_path, ticks=9, in_range=["Home net"], uptime=uptime,
+                            WIFI_RESET_SAMPLES=3, WIFI_REBOOT_SAMPLES=7, **STUCK)
+    assert calls.count("reboot") == reboots
+    assert calls.count("reload brcmfmac") >= 2
+
+
+@pytest.mark.parametrize("in_range", [[], ["Home net 5G"]])
+def test_router_outage_never_reloads_the_driver_or_reboots(tmp_path, in_range):
+    calls, _ = run_watchdog(tmp_path, ticks=30, in_range=in_range, **STUCK)
+    assert calls == ["wifi connect"] * 30
+
+
+def test_wifi_adapter_that_vanishes_is_reloaded(tmp_path):
+    calls, _ = run_watchdog(tmp_path, ticks=7, adapter=False, **STUCK)
+    assert calls == ["wifi connect", "reload brcmfmac"]
+
+
+def test_associated_wifi_with_a_silent_gateway_is_reconnected_with_backoff(tmp_path):
+    calls, _ = run_watchdog(tmp_path, active=[GO], dns_down=range(20), ticks=2, gateway=False)
+    assert calls == []
+    sustained = tmp_path / "sustained"
+    sustained.mkdir()
+    calls, _ = run_watchdog(sustained, active=[GO], dns_down=range(20), ticks=12, gateway=False)
+    assert calls == ["wifi connect"]
+
+
+def test_receiver_that_kept_its_session_survives_a_dns_outage(tmp_path):
+    calls, _ = run_watchdog(tmp_path, active=[GO], dns_down=[1, 2, 3], ticks=14)
+    assert calls == []
+
+
+def test_receiver_without_a_session_restarts_after_the_outage_grace(tmp_path):
+    # Recovery is confirmed in loop 5; two more checks of grace follow it.
+    for ticks, expected in ((7, []), (8, [f"restart {GO}"])):
+        case = tmp_path / str(ticks)
+        case.mkdir()
+        calls, _ = run_watchdog(case, active=[GO], dns_down=[1, 2, 3], ticks=ticks, session=False)
+        assert calls == expected
+
+
+def test_hung_web_server_is_restarted_once_per_interval(tmp_path):
+    calls, _ = run_watchdog(tmp_path, active=[GO, DISPLAY], web="hangs", ticks=4,
+                            WEB_HANG_SAMPLES=4)
+    assert calls == []
+    sustained = tmp_path / "sustained"
+    sustained.mkdir()
+    calls, _ = run_watchdog(sustained, active=[GO, DISPLAY], web="hangs", ticks=12,
+                            WEB_HANG_SAMPLES=4)
+    assert calls == [f"restart {DISPLAY}"]
+
+
+def test_stopped_web_server_is_never_started(tmp_path):
+    assert run_watchdog(tmp_path, active=[GO], web="hangs", ticks=12,
+                        WEB_HANG_SAMPLES=4)[0] == []
+
+
+@pytest.mark.parametrize("backend", [
+    "raise OSError(30, 'Read-only file system')",
+    """
+BCM = IN = PUD_UP = FALLING = 0
+setwarnings = setmode = cleanup = lambda *_: None
+
+def setup(*_args, **_kwargs):
+    raise OSError(30, 'Read-only file system')
+""",
+], ids=["on import", "on setup"])
+def test_button_service_reports_an_unwritable_gpio_pipe(tmp_path, backend):
+    (tmp_path / "RPi").mkdir()
+    (tmp_path / "RPi" / "__init__.py").write_text("")
+    (tmp_path / "RPi" / "GPIO.py").write_text(backend)
+    result = subprocess.run([os.sys.executable, str(ROOT / "gpio_buttons.py")], text=True,
+                            capture_output=True, env=os.environ | {"PYTHONPATH": str(tmp_path)})
+    assert result.returncode == 1
+    assert "Read-only file system" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def _hue(monkeypatch, datagrams, light=36):
+    class FakeSocket:
+        def __init__(self, *_args):
+            self.waiting = list(datagrams)
+
+        def setblocking(self, _flag):
+            pass
+
+        def bind(self, _address):
+            pass
+
+        def close(self):
+            pass
+
+        def recvfrom(self, _size):
+            if not self.waiting:
+                raise BlockingIOError
+            return self.waiting.pop(0)
+
+    monkeypatch.setattr(wled_sync.socket, "socket", FakeSocket)
+    return wled_sync.HueFollow("Lamp.local", "192.0.2.9", light)
+
+
+def test_hue_follow_is_off_without_settings():
+    hue = wled_sync.HueFollow("", "", 0)
+    assert hue.sock is None and hue.poll(1.0) is None
+
+
+def test_hue_follow_accepts_only_its_light_from_its_sender_and_expires(monkeypatch):
+    pack = wled_sync.HueFollow.PACKET.pack
+    good = (pack(b"HUE1", 36, 200, 100, 0, 255), ("192.0.2.9", 5000))
+    hue = _hue(monkeypatch, [
+        (pack(b"HUE1", 36, 1, 1, 1, 255), ("192.0.2.66", 5000)),
+        (pack(b"HUE1", 7, 2, 2, 2, 255), ("192.0.2.9", 5000)),
+        (b"junk", ("192.0.2.9", 5000)), good,
+    ])
+    assert hue.poll(10.0) == (200, 100, 0)
+    assert hue.poll(10.0 + hue.MAX_AGE + 1) is None
+    hue.sock.waiting = [good, (pack(b"HUE0", 36, 0, 0, 0, 0), ("192.0.2.9", 5000))]
+    assert hue.poll(30.0) is None
+
+
+def test_hue_follow_colours_only_the_chosen_strip(monkeypatch):
+    hue = _hue(monkeypatch, [])
+    lamp = {"host": "lamp.local", "gamma": 1.0, "brightness": 0.5, "pixel_count": 2}
+    other = {**lamp, "host": "192.0.2.5"}
+    assert hue.frame(lamp, (200, 100, 0), True) == bytes((100, 50, 0)) * 2
+    assert hue.frame(other, (200, 100, 0), True) is None
+    assert hue.frame(lamp, (200, 100, 0), False) is None
+    sent = []
+    sender = types.SimpleNamespace(send=lambda *args: sent.append(args) or True)
+    config = {"devices": [other, lamp], "realtime_timeout_seconds": 2}
+    assert wled_sync._send_idle_hue(sender, config, hue, (200, 100, 0), False) is False
+    assert wled_sync._send_idle_hue(sender, config, hue, (200, 100, 0), True) is True
+    assert [call[0] for call in sent] == ["lamp.local"]

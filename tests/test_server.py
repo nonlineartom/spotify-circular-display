@@ -34,6 +34,7 @@ def client(tmp_path, monkeypatch):
     server.app.config.update(TESTING=True, SECRET_KEY="test-session", MAX_CONTENT_LENGTH=64 * 1024)
     server._rate_buckets.clear()
     server._pairing_tokens.clear()
+    server._pairing_receipts.clear()
     server._kiosk_pairing.update({
         "url": None,
         "digest": None,
@@ -56,8 +57,11 @@ def client(tmp_path, monkeypatch):
     server._uri_image_failed.clear()
     server._enrich_last_attempt.clear()
     server._playlist_cache = {"loaded_at": 0, "items": []}
-    server._recent_spins = {"loaded": False, "items": []}
-    server._last_spin_album = None
+    server._recent_spins = {"loaded": False, "accounts": {}}
+    server._recent_spins_dirty = False
+    server._last_spin_key = None
+    server._receiver_failing_since = None
+    server._last_household_account_id = None
     server._crate_cache.update({"built_at": 0, "payload": None})
     server._crate_caches.clear()
     server._crate_caches["generic"] = server._crate_cache
@@ -65,7 +69,7 @@ def client(tmp_path, monkeypatch):
     server._crate_building_key = None
     server._account_generation = 0
     server._profile_generations.clear()
-    server._event_clients = 0
+    server._event_streams.clear()
     server._background_started = False
     server._background_components_started.clear()
     with server._wled_devices_lock:
@@ -82,6 +86,19 @@ def client(tmp_path, monkeypatch):
     server._user_token_expiry = 0
     server._user_token_grant_id = None
     server._user_tokens.clear()
+    server._client_token = None
+    server._client_token_expiry = 0
+    server._client_token_retry_at = 0.0
+    server._spotify_blocked.clear()
+
+    send = server._http.send
+
+    def no_network(request, **kwargs):
+        if urlsplit(request.url).hostname == "127.0.0.1":
+            return send(request, **kwargs)
+        raise server.requests.ConnectionError(f"unstubbed request to {request.url}")
+
+    monkeypatch.setattr(server._http, "send", no_network)
     with server._receiver_identity_lock:
         server._receiver_identity.update({
             "alias": None,
@@ -209,22 +226,26 @@ def test_recent_spin_loader_skips_wrong_json_shapes(client, tmp_path, monkeypatc
 
     source.write_text(json.dumps(["wrong-root"]))
     server._load_recent_spins()
-    assert server._recent_spins == {"loaded": True, "items": []}
+    assert server._recent_spins == {"loaded": True, "accounts": {}}
 
-    server._recent_spins = {"loaded": False, "items": []}
-    source.write_text(json.dumps({
-        "items": [
-            None,
-            "wrong-entry",
-            {"uri": 42},
-            {"uri": "spotify:album:safe", "artist_ids": ["artist", None, 7]},
-        ],
-    }))
+    # A pre-profile list has no owner, so it must not be shown to anyone.
+    server._recent_spins = {"loaded": False, "accounts": {}}
+    source.write_text(json.dumps({"items": [{"uri": "spotify:album:unattributed"}]}))
     server._load_recent_spins()
-    assert server._recent_spins["items"] == [{
+    assert server._recent_spins["accounts"] == {}
+
+    server._recent_spins = {"loaded": False, "accounts": {}}
+    source.write_text(json.dumps({"accounts": {"broken": "x", "account-a": [
+        None,
+        "wrong-entry",
+        {"uri": 42},
+        {"uri": "spotify:album:safe", "artist_ids": ["artist", None, 7]},
+    ]}}))
+    server._load_recent_spins()
+    assert server._recent_spins["accounts"] == {"account-a": [{
         "uri": "spotify:album:safe",
         "artist_ids": ["artist"],
-    }]
+    }]}
 
 
 def test_legacy_runtime_state_rejects_symlinks_and_oversized_files(client, tmp_path, monkeypatch):
@@ -321,7 +342,7 @@ def test_oauth_uses_state_and_pkce_and_stores_persistent_household_profile(clien
     monkeypatch.setattr(server._http, "post", token_exchange)
     monkeypatch.setattr(server._http, "get", spotify_get_for_identity())
     callback = phone_get(web, f"/callback?code=abc&state={query['state'][0]}")
-    assert callback.status_code == 302
+    assert callback.location == "/connect?auth=ok"
     assert captured["data"]["code_verifier"]
     saved = json.loads(config_path.read_text())
     profile = saved["spotify_profiles"]["profiles"]["account-stable"]
@@ -438,6 +459,39 @@ def test_pairing_defaults_to_household_even_without_playlist_query(client, monke
     assert grant["reauthorize_at"] == server.reauthorization_deadline(
         grant["authorized_at"]
     )
+    # A successful scan is attributed to this QR code only, not every
+    # Settings page which happens to observe a receiver epoch change.
+    receipt = pairing["pairing_id"]
+    assert receipt and receipt not in pairing["join_url"]
+    assert web.get("/api/owner/overview").get_json()["last_linked_pairing_id"] == receipt
+    server._observe_receiver_identity("someone-else")
+    assert web.get("/api/owner/overview").get_json()["last_linked_pairing_id"] is None
+
+
+def test_guest_link_cannot_replace_household_or_clear_history(client, monkeypatch):
+    web, path = client
+    enable_phone_pairing(path)
+    server._observe_receiver_identity("receiver-user")
+    # Mint a link before the household account is known. A second check at
+    # persistence time must protect this account even with a live old link.
+    link = web.post("/api/auth/pairing", json={"profile_kind": "guest"}).get_json()
+    phone_get(web, urlsplit(link["join_url"]).path)
+    state = parse_qs(urlsplit(phone_get(web, "/login").location).query)["state"][0]
+    server._persist_profile_grant({
+        "account_id": "account-stable", "refresh_token": "long-term",
+        "kind": "household", "display_name": "Member",
+    }, "receiver-user")
+    before = path.read_bytes()
+    denied = web.post("/api/auth/pairing", json={"profile_kind": "guest"})
+    assert denied.status_code == 409 and denied.get_json()["code"] == "household_linked"
+    monkeypatch.setattr(server._http, "get", spotify_get_for_identity())
+    monkeypatch.setattr(server._http, "post", lambda *a, **kw: FakeResponse(payload={
+        "access_token": "temporary", "refresh_token": "guest", "expires_in": 3600,
+    }))
+    monkeypatch.setattr(server, "_forget_spins", lambda *_: pytest.fail("history erased"))
+    callback = phone_get(web, f"/callback?code=abc&state={state}")
+    assert callback.status_code == 409 and callback.get_json()["code"] == "household_linked"
+    assert path.read_bytes() == before and not len(server._pairing_receipts)
 
 
 def test_owner_can_explicitly_mint_a_bounded_guest_pairing(client, monkeypatch):
@@ -469,7 +523,8 @@ def test_owner_can_explicitly_mint_a_bounded_guest_pairing(client, monkeypatch):
         }),
     )
     monkeypatch.setattr(server._http, "get", spotify_get_for_identity())
-    assert phone_get(web, f"/callback?code=abc&state={state}").status_code == 302
+    callback = phone_get(web, f"/callback?code=abc&state={state}")
+    assert callback.location == "/connect?auth=ok&kind=guest"
 
     grant = json.loads(config_path.read_text())["spotify_profiles"]["profiles"]["account-stable"]
     assert grant["kind"] == "guest"
@@ -940,6 +995,42 @@ def test_wled_update_preserves_bounded_render_fields_atomically(client):
     assert web.get("/api/wled/status").get_json()["devices"] == [device]
 
 
+def test_lighting_editor_detects_concurrent_writes_and_removes_last_light(client):
+    web, path = client
+    initial = web.get("/api/wled/status").get_json()["revision"]
+    body = {"devices": [{"host": "desk.local"}], "enabled": True, "revision": initial}
+    first = web.post("/api/wled/devices", json=body)
+    assert first.status_code == 200 and first.get_json()["revision"] != initial
+    saved = path.read_bytes()
+    conflict = web.post("/api/wled/devices", json={**body, "devices": []})
+    assert conflict.status_code == 409 and conflict.get_json()["code"] == "lighting_changed"
+    assert path.read_bytes() == saved
+    server.update_config(lambda cfg: cfg.update(guest_session_hours=2))
+    second = web.post("/api/wled/devices", json={
+        "devices": [], "enabled": True, "revision": first.get_json()["revision"],
+    })
+    assert second.status_code == 200
+    assert second.get_json()["revision"] == web.get("/api/wled/status").get_json()["revision"]
+    assert json.loads(path.read_text())["wled"]["enabled"] is False
+    assert web.post("/api/wled/devices", json={"devices": [
+        {"host": "Desk.local"}, {"host": "desk.local"},
+    ]}).status_code == 400
+
+
+def test_lighting_status_only_reports_active_hue_when_fresh(client, tmp_path, monkeypatch):
+    web, _ = client
+    path = tmp_path / "wled-runtime.json"
+    monkeypatch.setattr(server, "WLED_STATUS_FILE", str(path))
+    for age, expected in [(1, True), (60, False)]:
+        path.write_text(json.dumps({
+            "schema_version": 1, "updated_unix": time.time() - age,
+            "hue_follow": {"device": "desk.local", "light_id": 5, "active": True, "rgb": [0, 0, 0]},
+        }))
+        assert web.get("/api/wled/status").get_json()["hue_follow"] == {
+            "host": "desk.local", "active": expected, "enabled": True, "light_id": 5, "stale": not expected,
+        }
+
+
 def test_wled_discovery_is_owner_scoped_and_requests_scan(client, monkeypatch):
     web, _ = client
     requested = []
@@ -1384,7 +1475,7 @@ def test_volume_control_tolerates_wrong_receiver_status_shape(client, monkeypatc
     monkeypatch.setattr(
         server._http,
         "post",
-        lambda *_args, **kwargs: sent.append(kwargs["json"]) or FakeResponse(status_code=204),
+        lambda *_args, **kwargs: sent.append(kwargs["json"]) or FakeResponse(),
     )
 
     response = web.post("/api/control/volume", json={"percent": 50})
@@ -1507,7 +1598,8 @@ def test_lyrics_same_track_requests_are_singleflight(client, monkeypatch):
     leader.start()
     assert started.wait(1)
     duplicate = server.app.test_client().get("/api/lyrics?track=Song&artist=Artist")
-    assert duplicate.status_code == 202
+    assert duplicate.status_code == 503  # the page retries anything but a 2xx
+    assert duplicate.headers["Retry-After"] == "1"
     assert duplicate.get_json()["status"] == "pending"
     release.set()
     leader.join(2)
@@ -1701,6 +1793,7 @@ def test_sse_signal_supports_tracks_without_spotify_id(client):
         "active": True,
         "track_id": "local:track:1",
         "is_playing": True,
+        "is_buffering": False,
         "progress_bucket": 1,
         "receiver_available": True,
         "profile_state": "no_receiver",
@@ -1712,18 +1805,42 @@ def test_sse_client_cap_rejects_exhaustion_and_releases_slots(client, monkeypatc
     web, _ = client
     monkeypatch.setattr(server, "MAX_SSE_CLIENTS", 2)
     monkeypatch.setattr(server, "_ensure_event_monitor", lambda: None)
-    first = web.get("/api/events", buffered=False)
-    second = web.get("/api/events", buffered=False)
-    assert first.status_code == second.status_code == 200
-    rejected = web.get("/api/events")
+    lan = web.get("/api/events", buffered=False, environ_base=remote())
+    assert lan.status_code == 200
+    # The remaining slot is the kiosk's, however many LAN tabs ask for it.
+    rejected = web.get("/api/events", environ_base=remote())
     assert rejected.status_code == 503
     assert rejected.headers["Retry-After"] == "10"
-    second.close()
-    replacement = web.get("/api/events", buffered=False)
+    kiosk = web.get("/api/events", buffered=False)
+    assert kiosk.status_code == 200
+    lan.close()
+    replacement = web.get("/api/events", buffered=False, environ_base=remote())
     assert replacement.status_code == 200
     replacement.close()
-    first.close()
-    assert server._event_clients == 0
+    kiosk.close()
+    assert not server._event_streams
+
+
+def test_reloaded_kiosk_page_supersedes_its_own_unreaped_stream(client, monkeypatch):
+    web, _ = client
+    monkeypatch.setattr(server, "MAX_SSE_CLIENTS", 2)
+    monkeypatch.setattr(server, "_ensure_event_monitor", lambda: None)
+    lan = web.get("/api/events", buffered=False, environ_base=remote())
+    old = web.get("/api/events", buffered=False)
+    old_events = iter(old.response)
+    next(old_events)  # connected and now waiting for the next change
+
+    new = web.get("/api/events", buffered=False)
+
+    assert new.status_code == 200
+    started = time.monotonic()
+    assert list(old_events) == []  # ended at once, not at the next keepalive
+    assert time.monotonic() - started < 2
+    assert len(server._event_streams) == 2
+    assert b"event: playback" in next(iter(new.response))
+    for response in (lan, old, new):
+        response.close()
+    assert not server._event_streams
 
 
 def test_receiver_username_selects_context_but_is_never_public(client, monkeypatch):
@@ -1747,6 +1864,7 @@ def test_receiver_username_selects_context_but_is_never_public(client, monkeypat
 
 def test_receiver_outage_rotates_epoch_and_returns_only_opaque_context(client, monkeypatch):
     web, _ = client
+    monkeypatch.setattr(server, "RECEIVER_OUTAGE_GRACE_SECONDS", 0)
     old_epoch = server._observe_receiver_identity("PrivateAlias")["epoch"]
 
     def offline(*_args, **_kwargs):

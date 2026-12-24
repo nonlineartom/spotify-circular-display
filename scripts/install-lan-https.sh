@@ -73,7 +73,9 @@ jq -e --arg origin "https://$PUBLIC_HOST" '
 
 # Fail closed on a stale, wrong-host, encrypted, mismatched or broadly readable
 # key. The certificate file must be a leaf followed by any intermediate chain.
-openssl x509 -in "$CERTIFICATE" -noout -checkhost "$PUBLIC_HOST" >/dev/null \
+# OpenSSL 3.0 exits 0 even on a hostname mismatch, so read its answer instead.
+openssl x509 -in "$CERTIFICATE" -noout -checkhost "$PUBLIC_HOST" \
+    | grep -q 'does match certificate' \
     || die "certificate does not cover $PUBLIC_HOST"
 openssl x509 -in "$CERTIFICATE" -noout -checkend 604800 >/dev/null \
     || die "certificate expires in less than seven days"
@@ -154,10 +156,13 @@ HAD_DEFAULT=0
 DROPIN_DIR=/etc/systemd/system/spotify-display.service.d
 DROPIN="$DROPIN_DIR/lan-https-loopback.conf"
 HAD_DROPIN=0
+NGINX_DROPIN=/etc/systemd/system/nginx.service.d/spotify-display.conf
+HAD_NGINX_DROPIN=0
 [ ! -e "$DESTINATION" ] || { cp -a "$DESTINATION" "$ROLLBACK_DIR/site"; HAD_DESTINATION=1; }
 [ ! -e "$ENABLED" ] || { cp -a "$ENABLED" "$ROLLBACK_DIR/enabled"; HAD_ENABLED=1; }
 [ ! -e "$ENABLED_DIR/default" ] || { cp -a "$ENABLED_DIR/default" "$ROLLBACK_DIR/default"; HAD_DEFAULT=1; }
 [ ! -e "$DROPIN" ] || { cp -a "$DROPIN" "$ROLLBACK_DIR/dropin"; HAD_DROPIN=1; }
+[ ! -e "$NGINX_DROPIN" ] || { cp -a "$NGINX_DROPIN" "$ROLLBACK_DIR/nginx-dropin"; HAD_NGINX_DROPIN=1; }
 systemctl is-active --quiet nginx && NGINX_WAS_ACTIVE=1 || true
 systemctl is-enabled --quiet nginx && NGINX_WAS_ENABLED=1 || true
 
@@ -170,6 +175,8 @@ rollback() {
     [ "$HAD_DEFAULT" -eq 0 ] || cp -a "$ROLLBACK_DIR/default" "$ENABLED_DIR/default"
     rm -f "$DROPIN"
     [ "$HAD_DROPIN" -eq 0 ] || cp -a "$ROLLBACK_DIR/dropin" "$DROPIN"
+    rm -f "$NGINX_DROPIN"
+    [ "$HAD_NGINX_DROPIN" -eq 0 ] || cp -a "$ROLLBACK_DIR/nginx-dropin" "$NGINX_DROPIN"
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl restart spotify-display >/dev/null 2>&1 || true
     if [ "$NGINX_WAS_ACTIVE" -eq 1 ]; then
@@ -183,6 +190,8 @@ rollback() {
 ACTIVATION_STARTED=1
 install -d -m 0755 "$DROPIN_DIR"
 install -m 0644 "$ROOT_DIR/deploy/systemd/spotify-display-loopback.conf" "$DROPIN"
+install -d -m 0755 "$(dirname "$NGINX_DROPIN")"
+install -m 0644 "$ROOT_DIR/deploy/nginx/nginx-retry.conf" "$NGINX_DROPIN"
 systemctl daemon-reload
 if ! systemctl restart spotify-display; then
     die "spotify-display failed after binding Waitress to loopback; previous files restored"

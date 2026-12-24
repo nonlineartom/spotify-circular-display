@@ -7,6 +7,7 @@ import re
 import stat
 import tempfile
 import threading
+from contextlib import contextmanager
 from datetime import date
 
 
@@ -211,16 +212,9 @@ def _stored_vinyl_item(entry):
     return item
 
 
-def add_vinyl(path, album):
-    """Atomically add a verified album and return ``(browse_item, added)``.
-
-    Spotify verification and authorization belong to the calling server route.
-    This operation stores only a bounded local catalog entry. A stable sidecar
-    lock covers read/modify/replace across processes; the in-process lock also
-    serializes threads. Existing JSON metadata is preserved, and duplicate URIs
-    return their stored representation without rewriting or replacing metadata.
-    """
-    entry = _new_vinyl_entry(album)
+@contextmanager
+def _edit_albums(path):
+    """Lock the sidecar across read/modify/replace. Commit list changes only."""
     path = os.path.realpath(os.fspath(path))
     directory = os.path.dirname(path)
     with _catalog_write_lock:
@@ -228,18 +222,18 @@ def add_vinyl(path, album):
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             try:
                 catalog, mode = _catalog_for_update(path)
-                for existing in catalog["albums"]:
-                    if existing.get("uri") == entry["uri"]:
-                        return _stored_vinyl_item(existing), False
-                if len(catalog["albums"]) >= MAX_VINYLS:
+                original = list(catalog["albums"])
+                yield catalog["albums"]
+                if catalog["albums"] == original:
+                    return
+                if len(catalog["albums"]) > MAX_VINYLS:
                     raise VinylCatalogError("Vinyl catalog is full (250 records); no changes were made")
-                catalog["albums"].append(entry)
                 try:
                     encoded = (json.dumps(catalog, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
                 except (ValueError, UnicodeError, RecursionError) as error:
                     raise VinylCatalogError("Vinyl catalog contains invalid metadata; no changes were made") from error
                 if len(encoded) > MAX_CATALOG_BYTES:
-                    raise VinylCatalogError("Adding this record would exceed the 512 KiB catalog limit; no changes were made")
+                    raise VinylCatalogError("This change would exceed the 512 KiB catalog limit; no changes were made")
                 temporary = None
                 try:
                     with tempfile.NamedTemporaryFile(mode="wb", dir=directory, prefix=".vinyls-", suffix=".tmp", delete=False) as target:
@@ -256,6 +250,39 @@ def add_vinyl(path, album):
                             os.unlink(temporary)
                         except FileNotFoundError:
                             pass
-                return _stored_vinyl_item(entry), True
             finally:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def add_vinyl(path, album):
+    """Add a server-verified record without replacing existing edition notes."""
+    entry = _new_vinyl_entry(album)
+    with _edit_albums(path) as albums:
+        for existing in albums:
+            if existing.get("uri") == entry["uri"]:
+                return _stored_vinyl_item(existing), False
+        albums.append(entry)
+        return _stored_vinyl_item(entry), True
+
+
+def remove_vinyl(path, uri):
+    """Return the position and unmodified local entry for a short-lived undo."""
+    if not isinstance(uri, str) or not ALBUM_URI.fullmatch(uri):
+        raise VinylValidationError("Choose an album from Vinyl.")
+    with _edit_albums(path) as albums:
+        matches = [i for i, album in enumerate(albums) if album.get("uri") == uri]
+        if len(matches) > 1:
+            raise VinylCatalogError("That album has duplicate entries. Check the catalogue before removing it.")
+        if not matches:
+            return None
+        index = matches[0]
+        return index, albums.pop(index)
+
+
+def restore_vinyl(path, removed):
+    """Only restore an entry previously held by the server, never client data."""
+    index, entry = removed
+    with _edit_albums(path) as albums:
+        if any(album.get("uri") == entry["uri"] for album in albums):
+            raise VinylCatalogError("That album was added again. Its newer entry has been kept.")
+        albums.insert(index, entry)

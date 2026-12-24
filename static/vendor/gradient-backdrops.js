@@ -999,12 +999,14 @@ void main() {
   // Frame loop: one rAF drives every visible, playing backdrop
   // ---------------------------------------------------------------------------
   let raf = 0;
+  let wakeTimer = 0;
   let lastNow = 0;
   function tick(now) {
     raf = 0;
-    const dt = lastNow ? Math.min((now - lastNow) / 1000, 0.1) : 0;
+    const dt = lastNow ? Math.min((now - lastNow) / 1000, 0.25) : 0;
     lastNow = now;
     let animating = false;
+    let nextDue = Infinity;
     for (const inst of instances) {
       if (!inst.visible || inst.fallbackApplied) continue;
       if (inst.isPlaying()) {
@@ -1019,8 +1021,13 @@ void main() {
         const interval = inst.opts.maxFps > 0 ? 1000 / inst.opts.maxFps : 0;
         inst.nextDrawAt = interval ? now + interval - ((now - inst.nextDrawAt) % interval) : now;
       }
+      if (inst.isPlaying()) nextDue = Math.min(nextDue, inst.opts.maxFps > 0 ? inst.nextDrawAt : now);
     }
-    if (animating) schedule();
+    // Appliance extension: sleep until just before the next capped draw instead
+    // of waking the page on every display refresh.
+    const wait = nextDue - now - 10;
+    if (animating && wait > 4) wakeTimer = wakeTimer || setTimeout(() => { wakeTimer = 0; schedule(); }, wait);
+    else if (animating) schedule();
     else lastNow = 0;
   }
   function schedule() {
@@ -1030,6 +1037,8 @@ void main() {
     if (document.hidden) {
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
+      clearTimeout(wakeTimer);
+      wakeTimer = 0;
       lastNow = 0;
     } else { schedule(); }
   });

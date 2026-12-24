@@ -8,6 +8,159 @@ numbers, so audit remediation is recorded under `Unreleased`.
 
 ### Added
 
+- Interdimensional Radio: a button in Controls pauses Spotify, closes the
+  kiosk and plays a Suno playlist in a Chromium of its own, through the same
+  audio output. The X, a crash or a reboot returns to Spotify, which resumes if
+  the radio interrupted it. Set `radio.playlist_url` in `config.json` to show
+  the button; the Suno sign-in is kept in `~/.config/spotify-radio-chromium`.
+  Setup installs `spotify-radio.service` alongside the kiosk.
+  Playlists longer than the 50 songs Suno first lists are loaded in full before
+  playing, so the station does not drift into other people's music.
+  Change playlist, on the radio screen, lists the signed-in person's Suno
+  playlists and keeps the one they tap. Love and Ehhh, beside the artwork, mark
+  a song; `scripts/radio_feedback.py` turns the marks into a brief, with each
+  song's style and lyrics from Suno, for whoever writes the next playlist.
+
+### Changed
+
+- The full-size record shows through compact glass captions near the rim.
+  Their tint follows the sleeve colours and gets denser for high-contrast
+  covers. The Pi sets it once when each cover loads.
+- After eight seconds of playback without a touch, the arrows, menu, times
+  and next lyric hide.
+  Tap the artwork to bring them back. The centre still plays or pauses.
+- The Pi lays out at most two lyric cues and skips clock and time-bar updates
+  while the controls are hidden. The progress ring stays on the label.
+- The round display now shares a Library, Tracks and Controls menu. The
+  new shelf, search, album details and Settings screens use the same header
+  positions and touch targets. See the [play-test guide](docs/DISPLAY_PLAYTEST.md).
+- Playback waits for receiver feedback. The idle shelf ignores gaps and vertical
+  drags, hidden arrows wake first and a stray tap no longer jumps volume.
+- Settings groups People, Lights and Device. Pairing cannot replace a household
+  library with a guest link, and conflicting lighting saves preserve the draft.
+- Vinyl removal includes confirmation and a short Undo window.
+
+- Steady playback now spins the record on the graphics chip instead of redrawing
+  it from the page 60 times a second, so it stays smooth when the page is busy
+  and leaves the Pi's processor much less to do. The page still draws starts,
+  stops, flips, twists and 33⅓ ↔ 45 changes, and hands over at the same angle.
+  Add `?spin=js` to the display address to compare with the old method; the
+  diagnostics panel shows which one is running.
+
+### Added
+
+- One WLED device can follow a Philips Hue light through Home Assistant
+  (`WLED_HUE_*`). This was running on the display but had not been committed.
+
+### Fixed
+
+- The network watchdog reloads a stuck Wi-Fi driver when a saved network is in
+  range but cannot be joined, then reboots as a last resort. Retrying alone left
+  the display offline for almost eight hours.
+- Voice handover checks the household link before touching the receiver, always
+  starts the receiver again after a failure or interruption, retries while
+  Spotify registers the restarted device, and gives the receiver back to the
+  previous listener if the transfer is refused.
+- The network watchdog revives a failed receiver, or one left stopped by an
+  interrupted handover. Deliberate stops are left alone.
+- A crate rebuild that cannot reach Spotify keeps the last good sections and
+  retries after 30 seconds instead of publishing an empty library.
+- The routine ten-minute event-stream recycle no longer clears the record shelf
+  or resets the music browser.
+- "Disable WLED" on the display keeps saved lights and tuning, and becomes
+  "Enable WLED". Removing a light no longer switches paused lights back on.
+- The "How to play" page has a way back to the player on the display, and the
+  pairing "Open link" is hidden there so it cannot use up the one-time code.
+- The record no longer runs its motor start when you come back from the shelf or
+  Settings, or while a track buffers. It is kept for playback that really starts.
+- The platter turns at a true 33⅓ (or 45) rpm. Time spent drawing each frame was
+  being dropped, which also hid slow frames from the quality control.
+- Skipping within an album while its cover loads no longer leaves the old cover.
+- The screen dims five minutes after the last touch or the last music, whichever
+  is later, instead of the moment a long listen is paused.
+- The connection message, toasts and pairing address sit clear of the buttons
+  and inside the round edge; long messages stay up long enough to read.
+- Explore shows the last collection while it refreshes. Explore and Controls
+  return to the player after three minutes, Settings after five.
+- Sliders in Controls keep following the player after they have been touched.
+- Settings text and touch targets are larger on the panel and on phones.
+- The idle weather backdrop sleeps between frames instead of waking the page on
+  every display refresh.
+- A single slow or malformed receiver reply no longer changes the listener,
+  cancels phone linking or shows a guest the household shelf. With nobody
+  connected, the shelf follows the household member who listened last.
+- Play, skip and queue commands that time out are reported as unconfirmed
+  instead of failed, and are never sent twice.
+- Recently spun and Deeper cuts are back in Explore, now private to each linked
+  household account and erased when it is disconnected. History is saved at most
+  every five minutes.
+- Requests forwarded by a proxy with standard forwarding headers can no longer
+  inherit the display's own owner access.
+- Settings sign-in over plain http explains why it cannot work instead of asking
+  for the token again.
+- The display always keeps a live-update slot, and reloading its page reconnects
+  immediately.
+- Guest links describe temporary access, and phone linking problems show a
+  readable page with a next step.
+- A DNS or internet outage no longer reconnects a working Wi-Fi link. A dropped
+  link is still retried on every check.
+- The receiver is no longer restarted after an outage if it kept its session.
+- Lights configured on the display after setup now start after a reboot.
+- The optional GPIO button service gives lgpio a writable directory.
+- `STAGED_INSTALL=1` no longer replaces the live receiver binary, units or
+  systemd state; candidate files wait in `build/staged-install/`.
+- The watchdog restarts a web server that stops answering for about five
+  minutes, and the kiosk restarts if Chromium exits cleanly.
+- One lost update no longer clears the shelf or browser; it still closes after
+  three failures over eight seconds.
+- Quick skips are kept instead of dropped, and a shelf refresh no longer moves
+  the records under your finger.
+- Long titles and artists fit the record label. Collection chips slide so the
+  chosen one is always on the glass.
+- Lyrics and album tracks that fail to load are tried again. Failed seeks and
+  slow controls say so.
+- Search clears when Explore closes and has a clear button. Its results no
+  longer change underneath a tap.
+- The weather backdrop retries after a failed start, and an unavailable forecast
+  clears the old caption.
+- Keyboard focus stays inside dialogs while they work, and Settings opens the
+  section that holds an invalid value.
+- A receiver that has never been paired is no longer restarted as stuck.
+- Phone pairing recovers by itself when the Pi boots before the router, no longer
+  shows an nginx error when Spotify is slow, and one phone cannot use up
+  everyone's attempts.
+- The web server can no longer modify the scripts that run as root.
+- Re-running setup keeps the working Python environment until a new one is
+  complete, and remembers earlier options.
+- Link previews no longer use up a one-time pairing link, and guests are no
+  longer asked for playback control when handover is on.
+- Seek, volume, track lists and lyrics report a temporary failure instead of
+  showing success or "none found".
+- Stacking a record says when only part of it was queued, and two records can no
+  longer interleave.
+- Lyrics are also found when only the album edition differs.
+- House picks can show covers without Spotify app credentials.
+- Spotify rate limits are respected, and a failed catalogue sign-in no longer
+  slows every request.
+- Light discovery ignores misbehaving devices. Once lights are set up it sweeps
+  the network only while the lights panel is open.
+- A slow receiver no longer freezes the display while a Browse command runs.
+- WLED strips longer than 490 LEDs are driven correctly.
+- The pygame display no longer shows the wrong cover after a quick skip and back.
+- The certificate hostname check works on OpenSSL 3.0.
+- The display no longer waits for the network before starting.
+
+### Changed
+
+- Routine updates use `git merge --ff-only` instead of `git reset --hard`, which
+  discarded the Pi's own audio settings.
+
+### Added
+
+- `DATA_DIR` keeps the Vinyls collection and House picks outside the release
+  directory across upgrades.
+- Setup explains how to turn on the kernel memory controller when the service
+  memory limits have no effect.
 - Weather-driven idle backdrops. `GET /api/weather/backdrop` returns the next
   24 hours of Open-Meteo values for Selby (configurable under `weather` in
   `config.json`): weather code, temperature, wind, gusts, rain rate and chance,

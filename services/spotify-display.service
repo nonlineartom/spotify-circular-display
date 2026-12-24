@@ -1,7 +1,8 @@
 [Unit]
 Description=Spotify Pi Display — production web server
-After=network-online.target
-Wants=network-online.target
+# Serves the kiosk over loopback, so a missing router must not delay the screen;
+# everything that needs the internet retries on its own.
+After=network.target
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
@@ -33,6 +34,13 @@ ProtectHome=read-only
 # whole project dir stays writable rather than a narrower runtime-only path.
 # /run/spotify-display carries the published playback state files.
 ReadWritePaths="@PROJECT_DIR@" /run/spotify-display
+# The watchdog runs its scripts from this tree as root and the operator runs the
+# others with sudo, so this process must not be able to rewrite them.
+ReadOnlyPaths="-@PROJECT_DIR@/network_watchdog.sh" "-@PROJECT_DIR@/onevent.sh"
+ReadOnlyPaths="-@PROJECT_DIR@/setup.sh" "-@PROJECT_DIR@/harden-network.sh"
+ReadOnlyPaths="-@PROJECT_DIR@/display-launch.sh" "-@PROJECT_DIR@/scripts"
+ReadOnlyPaths="-@PROJECT_DIR@/services" "-@PROJECT_DIR@/deploy"
+ReadOnlyPaths="-@PROJECT_DIR@/venv" "-@PROJECT_DIR@/.git"
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

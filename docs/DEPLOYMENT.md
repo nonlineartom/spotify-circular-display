@@ -23,10 +23,16 @@ directory has passed acceptance, a routine fast-forward of that same checkout
 
 ```bash
 cd <live release directory>
-git fetch origin && git reset --hard origin/<deployed-branch>
+git status --short          # local edits, such as a changed audio device
+git fetch origin && git merge --ff-only origin/<deployed-branch>
 sudo systemctl restart spotify-display
 XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user restart spotify-kiosk
 ```
+
+Do not use `git reset --hard`: `go-librespot/config.yml` is tracked, so it would
+silently discard this Pi's audio device and receiver name. If the merge refuses
+because of a local edit, copy that file aside, `git checkout` it, merge, and then
+re-apply the edit.
 
 Restart both every time: Jinja caches templates inside the Flask process and
 Chromium caches the page. When the update also touches `services/*`,
@@ -47,11 +53,17 @@ umask 077
 export OLD_RELEASE=/home/pi/circle-pi-display
 export RELEASE_ID=remediation-$(date +%Y%m%d-%H%M%S)
 export BACKUP_DIR=/home/pi/spotify-display-backups/$RELEASE_ID
+# Records and House picks live here, outside every release directory.
+export DATA_DIR=/home/pi/spotify-display-data
 mkdir -p "$BACKUP_DIR/system" "$BACKUP_DIR/user" "$BACKUP_DIR/bin" \
   "$BACKUP_DIR/host"
 
 cp -a "$OLD_RELEASE/config.json" "$BACKUP_DIR/config.json"
 cp -a "$OLD_RELEASE/go-librespot/config.yml" "$BACKUP_DIR/go-librespot-config.yml"
+for item in data/vinyls.json idle_playlists.json; do
+  [ ! -e "$OLD_RELEASE/$item" ] || cp -aL "$OLD_RELEASE/$item" "$BACKUP_DIR/"
+done
+[ ! -d "$DATA_DIR" ] || cp -a "$DATA_DIR" "$BACKUP_DIR/data-dir"
 [ ! -e "$OLD_RELEASE/go-librespot/credentials.json" ] || \
   cp -a "$OLD_RELEASE/go-librespot/credentials.json" \
     "$BACKUP_DIR/go-librespot-credentials.json"
@@ -169,6 +181,8 @@ rm config.json.new
 [ ! -e "$BACKUP_DIR/go-librespot-state.json" ] || \
   install -m 0600 "$BACKUP_DIR/go-librespot-state.json" \
     go-librespot/state.json
+[ ! -e "$BACKUP_DIR/idle_playlists.json" ] || \
+  install -m 0644 "$BACKUP_DIR/idle_playlists.json" idle_playlists.json
 cp -a "$BACKUP_DIR/go-librespot-config.yml" go-librespot/config.live.yml
 diff -u go-librespot/config.yml go-librespot/config.live.yml || true
 ```
@@ -178,6 +192,10 @@ virtual environment's entry-point shebangs embed the absolute path, so a
 directory renamed after `setup.sh` (or any manual venv build) fails at start
 with "cannot execute: required file not found" until the venv is rebuilt in
 place.
+
+A fresh clone contains neither the Vinyls collection nor customised House picks,
+because Git ignores both. House picks are restored above; the collection is
+carried over at cutover (§5), so records added in the meantime are kept.
 
 The recursive `jq` merge adds new defaults while live values win. Review the
 go-librespot diff and deliberately carry over any target-specific audio device
@@ -244,14 +262,41 @@ cross-checked against the installed Pi system, not ignored wholesale.
 
 The installer verifies go-librespot/pip artifacts, creates the locked virtual
 environment, merges rather than replaces existing credentials, renders units
-for the actual path/user and installs tmpfiles/udev policy. `STAGED_INSTALL=1`
-does not change current or next-boot service selection, user graphical-session
-wants, Wi-Fi or display power policy. The known-good receiver, kiosk and network
-therefore remain untouched until cutover.
+for the actual path/user and installs udev policy. `STAGED_INSTALL=1` does not
+change service selection, user graphical-session wants, Wi-Fi or display power
+policy, and does not reload systemd. Files that a restart would pick up are
+collected in `build/staged-install/` inside the new release instead of replacing
+the live ones:
+
+| Staged | Installed at cutover to |
+|---|---|
+| `bin/go-librespot` | `/usr/local/bin/` |
+| `system/` | `/etc/systemd/system/` |
+| `tmpfiles.d/` | `/etc/tmpfiles.d/` |
+| `user/` | `~/.config/systemd/user/` |
+| `install.env` | `/etc/spotify-display/` |
+
+A crash, watchdog restart or reboot before cutover therefore still starts the
+known-good receiver, server and kiosk. The udev rules (panel access and
+`TOUCH_ROTATION`) and OS packages are the exception: they apply immediately.
+
+`DATA_DIR` keeps `vinyls.json` and `idle_playlists.json` outside the release, so
+later upgrades need no copying. Leave it out to keep both files in the release
+directory.
+
+`DATA_DIR`, `DISPLAY_BACKEND`, `DISPLAY_PORT`, `ENABLE_GPIO_BUTTONS` and
+`TOUCH_ROTATION` are remembered in `/etc/spotify-display/install.env`, so later
+runs only need the option being changed; setup prints any that change. An
+installation from before that file existed must repeat its options once.
+
+The Python environment is built beside the live one and switched in only when
+complete. `venv` is a link into `.venv/`, where the previous environment also
+stays until the next rebuild.
 
 ```bash
 cd "$NEW_RELEASE"
 APP_USER="$(id -un)" DISPLAY_PORT=5000 DISPLAY_BACKEND=chromium \
+  DATA_DIR="$DATA_DIR" \
   INSTALL_TEST_DEPS=1 STAGED_INSTALL=1 ./setup.sh
 ```
 
@@ -267,7 +312,8 @@ The script automatically selects `venv/bin/python`. A minimal production image
 may omit test dependencies only after this exact release/target combination has
 already been validated elsewhere.
 
-Only use the optional flags when their hardware/legacy dependency is present:
+Only use the optional flags when their hardware/legacy dependency is present.
+Without `STAGED_INSTALL=1` these install live files, so run them after cutover:
 
 ```bash
 ENABLE_GPIO_BUTTONS=1 ./setup.sh
@@ -276,20 +322,19 @@ INSTALL_RASPOTIFY_FALLBACK=1 \
   RASPOTIFY_INSTALLER_SHA256='<reviewed checksum>' ./setup.sh
 ```
 
-Re-run verification against the installed units:
+Re-run verification against the staged units:
 
 ```bash
-sudo systemd-analyze verify \
-  /etc/systemd/system/go-librespot.service \
-  /etc/systemd/system/spotify-display.service \
-  /etc/systemd/system/spotify-network-watchdog.service \
-  /etc/systemd/system/spotify-wled.service \
-  /etc/systemd/system/spotify-wled.path \
-  /etc/systemd/system/spotify-buttons.service
-systemd-analyze --user verify \
-  "$HOME/.config/systemd/user/spotify-kiosk.service" \
-  "$HOME/.config/systemd/user/spotify-pygame.service"
+STAGE="$NEW_RELEASE/build/staged-install"
+sudo systemd-analyze verify "$STAGE"/system/*.service "$STAGE"/system/*.path
+systemd-analyze --user verify "$STAGE"/user/*.service
 ```
+
+If setup reports that the memory controller is off, the server and kiosk
+`MemoryHigh` limits do nothing. Raspberry Pi firmware disables it by default on
+small boards. Append `cgroup_enable=memory` to the single line in
+`/boot/firmware/cmdline.txt` and reboot when convenient; afterwards
+`cat /sys/fs/cgroup/cgroup.controllers` includes `memory`.
 
 Confirm config ownership before starting the candidate:
 
@@ -391,19 +436,39 @@ candidate cutover below, never while the preserved release is still serving.
 ## 5. Controlled cutover
 
 Stop the graphical user service, then the affected system services. Do not kill
-the desktop or NetworkManager.
+the desktop or NetworkManager. The staged files are installed only once
+everything is stopped.
+
+The receiver binary is a separate choice. Skip that line to keep the
+`go-librespot` already on the Pi, for example a locally patched build; compare
+the two with `--version` first.
 
 ```bash
+STAGE="$NEW_RELEASE/build/staged-install"
 systemctl --user stop spotify-kiosk spotify-pygame 2>/dev/null || true
 sudo systemctl disable --now spotify-kiosk.service 2>/dev/null || true
 sudo systemctl stop spotify-network-watchdog spotify-wled.path \
   spotify-buttons spotify-wled spotify-display go-librespot raspotify
+
+# Optional: skip to keep the receiver binary already installed.
+sudo install -m 0755 "$STAGE/bin/go-librespot" /usr/local/bin/go-librespot
+sudo cp -a "$STAGE/system/." /etc/systemd/system/
+sudo cp -a "$STAGE/tmpfiles.d/." /etc/tmpfiles.d/
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/spotify-display.conf
+sudo install -D -m 0644 "$STAGE/install.env" /etc/spotify-display/install.env
+mkdir -p "$HOME/.config/systemd/user"
+cp -a "$STAGE/user/." "$HOME/.config/systemd/user/"
+
+# First move to DATA_DIR only: the old server is stopped, so this is complete.
+[ -e "$DATA_DIR/vinyls.json" ] || [ ! -e "$OLD_RELEASE/data/vinyls.json" ] || \
+  install -m 0640 "$OLD_RELEASE/data/vinyls.json" "$DATA_DIR/vinyls.json"
+
 sudo systemctl daemon-reload
 systemctl --user daemon-reload
 
 sudo systemctl disable raspotify.service 2>/dev/null || true
 sudo systemctl enable go-librespot spotify-display spotify-network-watchdog \
-  spotify-wled.path
+  spotify-wled spotify-wled.path
 systemctl --user enable spotify-kiosk
 
 sudo systemctl start go-librespot
@@ -414,21 +479,15 @@ sudo systemctl start spotify-display
 curl --retry 15 --retry-delay 1 --retry-connrefused \
   -fsS http://127.0.0.1:5000/api/health | jq
 
-sudo systemctl start spotify-wled.path
-if jq -e '.wled.enabled == true and (
-    ((.wled.devices // []) | length > 0) or
-    ((.wled.host // "") | length > 0)
-  )' config.json >/dev/null; then
-  sudo systemctl enable --now spotify-wled
-else
-  sudo systemctl disable spotify-wled 2>/dev/null || true
-fi
+sudo systemctl start spotify-wled.path spotify-wled
 sudo systemctl start spotify-network-watchdog
 systemctl --user start spotify-kiosk
 ```
 
-The path unit alone does not guarantee an initial WLED start, so an enabled
-renderer is started explicitly. Start `spotify-buttons` only after verifying
+The path unit reacts only to later changes of `config.json`, so `spotify-wled`
+is always enabled as well. While WLED is off its launcher exits before starting
+Python. If you left out `DATA_DIR`, copy `$OLD_RELEASE/data/vinyls.json` to
+`$NEW_RELEASE/data/` instead, before starting `spotify-display`. Start `spotify-buttons` only after verifying
 wiring and opt-in. Apply `harden-network.sh` or host display policy separately
 only after the core stack is healthy and their recorded before/after state has
 been reviewed.
@@ -447,8 +506,9 @@ sudo ./scripts/verify-lan-https.sh --settings deploy/lan-https.json
 
 Activation disables only nginx's stock `default` site and refuses to coexist
 with another enabled nginx listener. It installs a systemd drop-in that binds
-Waitress to `127.0.0.1`, verifies nginx before reload, and restores prior files
-if startup fails. The verifier requires the DNS answer to contain the configured
+Waitress to `127.0.0.1` and another that lets nginx retry when the Pi boots
+before the router has given it its address. It verifies nginx before reload and
+restores prior files if startup fails. The verifier requires the DNS answer to contain the configured
 RFC1918 address, validates the certificate without `--insecure`, confirms exact
 socket binds, exercises all allowed assets, and proves `/`, `/api/`, other
 static files and malformed pairing paths return 404.
@@ -508,7 +568,8 @@ sudo systemctl disable --now nginx
 sudo rm -f \
   /etc/nginx/sites-enabled/spotify-display-lan-https.conf \
   /etc/nginx/sites-available/spotify-display-lan-https.conf \
-  /etc/systemd/system/spotify-display.service.d/lan-https-loopback.conf
+  /etc/systemd/system/spotify-display.service.d/lan-https-loopback.conf \
+  /etc/systemd/system/nginx.service.d/spotify-display.conf
 sudo systemctl daemon-reload
 ```
 
@@ -600,6 +661,10 @@ when they differ, and restore any optional enablement shown in
 `$BACKUP_DIR/unit-files.txt`. The versioned procedure leaves the old release's
 `config.json` untouched, so rollback does not copy an old token over a new one.
 Reboot only after the known-good services have been restored and verified.
+
+Rollback leaves `DATA_DIR` and its drop-in in place, so records added since the
+upgrade stay visible to the old release. House picks in the old release are the
+copy it had before.
 
 Files under `/run/spotify-display` are ephemeral and do not need restoration.
 Use the backed-up config only for disaster recovery. Do **not** overwrite a
