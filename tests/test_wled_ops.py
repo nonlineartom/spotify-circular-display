@@ -676,11 +676,12 @@ def test_mdns_device_names_are_accepted_in_config():
 
 def run_watchdog(tmp_path, *, active=(), failed=(), marker=False, ticks=8,
                  dns_down=(), wifi_state="100 (connected)", gateway=True, session=True,
-                 paired=True, web="answers", **settings):
+                 paired=True, web="answers", in_range=(), adapter=True, uptime=7200, **settings):
     """Run the real watchdog loop against stubbed system commands.
 
     dns_down lists the loop numbers (0 also covers the start-up probe) in which
-    Spotify's hosts do not resolve.
+    Spotify's hosts do not resolve; in_range lists the SSIDs the adapter can see.
+    adapter=False makes the Wi-Fi adapter vanish after the first loop.
     """
     commands = tmp_path / "bin"
     commands.mkdir()
@@ -702,7 +703,10 @@ esac""",
         "ping": f"exit {0 if gateway else 1}",
         "nmcli": f"""
 case "$*" in
-  *"device status") echo "wlan0:wifi";;
+  *"device status") [ {int(adapter)} = 1 ] || [ ! -s "{tmp_path}/ticks" ] && echo "wlan0:wifi";;
+  "-g SSID device wifi list"*) printf '%s\\n' {' '.join(f"'{ssid}'" for ssid in in_range)};;
+  "-g UUID,TYPE connection show") printf '%s\\n' "id-lan:802-3-ethernet" "id-wifi:802-11-wireless";;
+  "-g 802-11-wireless.ssid connection show id-wifi") echo "Home net";;
   "-g GENERAL.STATE device show wlan0") echo "{wifi_state}";;
   *"device connect wlan0") echo "wifi connect" >> "{calls}";;
 esac""",
@@ -718,11 +722,18 @@ case "$1" in
   show) echo 42;;
   list-unit-files) echo "$2 enabled";;
   start|restart|reset-failed) echo "$1 $2" >> "{calls}";;
+  reboot) echo reboot >> "{calls}";;
 esac""",
+        "systemd-run": f'echo "reload ${{@: -1}}" >> "{calls}"',
         # Each tick is one loop; stop the script after the last of them.
         "sleep": f'echo x >> "{tmp_path}/ticks"; [ "$(wc -l < "{tmp_path}/ticks")" -lt {ticks} ] || kill "$PPID"',
     }
     (tmp_path / "ticks").write_text("")
+    (tmp_path / "uptime").write_text(f"{uptime}.12 99.0\n")
+    driver, module = tmp_path / "net/wlan0/device/driver", tmp_path / "brcmfmac"
+    driver.mkdir(parents=True)
+    module.mkdir()
+    (driver / "module").symlink_to(module)
     # An unpaired go-librespot writes the same file with empty credentials.
     (tmp_path / "state.json").write_text(json.dumps({
         "device_id": "abc", "credentials": {"username": "", "data": "c2VjcmV0" if paired else None},
@@ -733,7 +744,9 @@ esac""",
     subprocess.run(["bash", str(ROOT / "network_watchdog.sh")], timeout=30, capture_output=True,
                    env={"PATH": f"{commands}:/usr/bin:/bin", "SWAP_MARKER": str(swap),
                         "SPOTIFY_STATE_FILE": str(tmp_path / "playback.json"),
-                        "RECEIVER_STATE_DIR": str(tmp_path)}
+                        "RECEIVER_STATE_DIR": str(tmp_path),
+                        "SYS_NET_DIR": str(tmp_path / "net"),
+                        "UPTIME_FILE": str(tmp_path / "uptime")}
                    | {name: str(value) for name, value in settings.items()})
     return calls.read_text().split("\n")[:-1], swap.exists()
 
@@ -790,6 +803,34 @@ def test_disconnected_wifi_is_retried_on_every_failed_check(tmp_path):
     calls, _ = run_watchdog(tmp_path, active=[GO], dns_down=range(20), ticks=5,
                             wifi_state="30 (disconnected)", gateway=False)
     assert calls == ["wifi connect"] * 5
+
+
+STUCK = {"active": [GO], "dns_down": range(40), "wifi_state": "30 (disconnected)", "gateway": False}
+
+
+def test_wifi_that_cannot_join_a_visible_network_gets_its_driver_reloaded(tmp_path):
+    calls, _ = run_watchdog(tmp_path, ticks=11, in_range=["Neighbour", "Home net"], **STUCK)
+    retries = ["wifi connect"] * 4
+    assert calls == [*retries, "reload brcmfmac", *retries, "reload brcmfmac", "wifi connect"]
+
+
+@pytest.mark.parametrize("uptime,reboots", [(7200, 1), (600, 0)])
+def test_wifi_that_stays_stuck_reboots_once_but_never_soon_after_boot(tmp_path, uptime, reboots):
+    calls, _ = run_watchdog(tmp_path, ticks=9, in_range=["Home net"], uptime=uptime,
+                            WIFI_RESET_SAMPLES=3, WIFI_REBOOT_SAMPLES=7, **STUCK)
+    assert calls.count("reboot") == reboots
+    assert calls.count("reload brcmfmac") >= 2
+
+
+@pytest.mark.parametrize("in_range", [[], ["Home net 5G"]])
+def test_router_outage_never_reloads_the_driver_or_reboots(tmp_path, in_range):
+    calls, _ = run_watchdog(tmp_path, ticks=30, in_range=in_range, **STUCK)
+    assert calls == ["wifi connect"] * 30
+
+
+def test_wifi_adapter_that_vanishes_is_reloaded(tmp_path):
+    calls, _ = run_watchdog(tmp_path, ticks=7, adapter=False, **STUCK)
+    assert calls == ["wifi connect", "reload brcmfmac"]
 
 
 def test_associated_wifi_with_a_silent_gateway_is_reconnected_with_backoff(tmp_path):

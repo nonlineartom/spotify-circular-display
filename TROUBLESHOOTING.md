@@ -135,6 +135,36 @@ Diagnosis tip: the panel itself can be checked with
 dmesg — this one reports 10 contacts). If the kernel side is fine but the
 page sees `pointerType: "mouse"`, it's the compositor's emulation.
 
+## Every song is skipped and nothing plays ("failed retrieving aes key with code 1")
+
+**Symptom:** the display is visible in Spotify and accepts the cast, but no song
+starts. `journalctl -u go-librespot` repeats `Spotify refused the audio key (code 1)`.
+
+Spotify's servers are refusing to give the receiver the key that decrypts each song.
+Wi-Fi, pairing and the speaker are fine, and a restart does not help. Check for a
+Spotify outage first: on 2026-12-24 these refusals began within minutes of a spike in
+outage reports and cleared about an hour later with no change here. Spotify's own
+status page still said everything was operational, so check a user-report site too, and
+wait before changing anything.
+
+If songs play elsewhere and the refusals last after an outage has cleared, the account
+may have lost access. Spotify is reported to be phasing out this kind of receiver. See
+[go-librespot issue 279](https://github.com/devgianlu/go-librespot/issues/279).
+Spotify's own headless player for the Raspberry Pi is
+[Soloist](https://developer.spotify.com/documentation/soloist); this project does not
+support it yet.
+
+## The display drops off Wi-Fi and never comes back
+
+**Symptom:** the display is missing from Spotify until it is power cycled, and
+`journalctl -b -1 -u wpa_supplicant` repeats `Association request to the driver failed`.
+
+The Pi's Wi-Fi driver can get stuck after a failed move between access points and then
+refuse every reconnection. `spotify-network-watchdog` now reloads the driver after about
+three minutes if a saved network is in range but cannot be joined. If that has not
+helped after about fifteen minutes it reboots the Pi, at most once an hour. A router
+that is simply off triggers neither.
+
 ## Wi-Fi password popup appears over the kiosk (e.g. after a nightly router reboot)
 
 **Symptom:** in the morning the display shows a Linux Wi-Fi password prompt with

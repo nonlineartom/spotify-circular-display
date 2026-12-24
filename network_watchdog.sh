@@ -101,12 +101,65 @@ gateway_answers() {
     ip neigh show to "$gateway" dev "$1" 2>/dev/null | grep -q REACHABLE
 }
 
+wifi_driver_module() {
+    local path
+    path="$(readlink -f "$SYS_NET_DIR/$1/device/driver/module" 2>/dev/null)" || return 1
+    [ -d "$path" ] && basename "$path"
+}
+
+saved_network_in_range() {
+    local visible uuid ssid
+    visible="$(nmcli -g SSID device wifi list ifname "$1" --rescan no 2>/dev/null)"
+    [ -n "$visible" ] || return 1
+    while read -r uuid; do
+        ssid="$(nmcli -g 802-11-wireless.ssid connection show "$uuid" 2>/dev/null)"
+        [ -n "$ssid" ] && grep -qxF -- "$ssid" <<<"$visible" && return 0
+    done < <(nmcli -g UUID,TYPE connection show 2>/dev/null \
+        | awk -F: '$2 == "802-11-wireless" {print $1}')
+    return 1
+}
+
+unstick_wifi() {
+    # The Broadcom driver can refuse every association until its firmware is
+    # reloaded (seen 2026-12-24, 02:08-09:56: 2,634 refusals after one failed
+    # roam, with the network in range throughout). Returns 0 if it acted.
+    local uptime
+    wifi_stuck_count=$((wifi_stuck_count + 1))
+    uptime="$(cut -d. -f1 "$UPTIME_FILE" 2>/dev/null)"
+    if [ "$wifi_stuck_count" -ge "$WIFI_REBOOT_SAMPLES" ] \
+            && [ "${uptime:-0}" -ge "$WIFI_REBOOT_MIN_UPTIME" ]; then
+        log "Wi-Fi is still stuck after $wifi_stuck_count checks; rebooting"
+        wifi_stuck_count=0
+        systemctl reboot || true
+        return 0
+    fi
+    [ $((wifi_stuck_count % WIFI_RESET_SAMPLES)) -eq 0 ] && [ -n "$wifi_module" ] || return 1
+    log "Wi-Fi cannot join a network that is in range; reloading the $wifi_module driver"
+    # This service may not load modules itself, so systemd runs the reload.
+    # shellcheck disable=SC2016
+    systemd-run --quiet --wait --collect --property=RuntimeMaxSec=60 /bin/sh -c \
+        'PATH=/usr/sbin:/sbin:$PATH; modprobe -r --remove-holders "$1"; sleep 2; modprobe "$1"' \
+        wifi-reset "$wifi_module" || log "warning: the Wi-Fi driver reload failed"
+    return 0
+}
+
 reconnect_wifi() {
     command -v nmcli >/dev/null 2>&1 || return 0
     local device
     device="$(wifi_device || true)"
-    [ -n "$device" ] || return 0
-    if wifi_link_up "$device"; then
+    if [ -z "$device" ]; then
+        # An adapter this script has already seen should not have vanished.
+        [ -z "$wifi_module" ] || unstick_wifi || true
+        return 0
+    fi
+    wifi_module="$(wifi_driver_module "$device" || printf '%s' "$wifi_module")"
+    if ! wifi_link_up "$device"; then
+        # Out of range (a router reboot) is not a fault, so it does not count.
+        if saved_network_in_range "$device" && unstick_wifi; then
+            return 0
+        fi
+    else
+        wifi_stuck_count=0
         # Re-activating an associated link cuts LAN traffic and any song still
         # streaming, so a DNS or uplink outage alone must leave it be.
         if gateway_answers "$device"; then
@@ -227,6 +280,16 @@ WIFI_BACKOFF_CAP="${WIFI_BACKOFF_CAP:-1800}"
 wifi_silent_count=0
 wifi_backoff="$WIFI_BACKOFF_BASE"
 next_wifi_retry_at=0
+# A failed check takes about 40 seconds, so the driver is reloaded after roughly
+# three minutes and the Pi rebooted after roughly fifteen. The uptime floor stops
+# a wrong password from causing back-to-back reboots.
+WIFI_RESET_SAMPLES="${WIFI_RESET_SAMPLES:-5}"
+WIFI_REBOOT_SAMPLES="${WIFI_REBOOT_SAMPLES:-23}"
+WIFI_REBOOT_MIN_UPTIME="${WIFI_REBOOT_MIN_UPTIME:-3600}"
+SYS_NET_DIR="${SYS_NET_DIR:-/sys/class/net}"
+UPTIME_FILE="${UPTIME_FILE:-/proc/uptime}"
+wifi_stuck_count=0
+wifi_module=""
 # Roughly five minutes of silence: a swapping 1 GB Pi can be slow for a while.
 WEB_HANG_SAMPLES="${WEB_HANG_SAMPLES:-10}"
 WEB_RESTART_INTERVAL="${WEB_RESTART_INTERVAL:-1800}"
@@ -255,6 +318,7 @@ while true; do
         wifi_silent_count=0
         wifi_backoff="$WIFI_BACKOFF_BASE"
         next_wifi_retry_at=0
+        wifi_stuck_count=0
     fi
 
     if [ "$observed" != "$network_state" ] \

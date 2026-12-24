@@ -39,6 +39,9 @@ numbers, so audit remediation is recorded under `Unreleased`.
 
 ### Fixed
 
+- The network watchdog reloads a stuck Wi-Fi driver when a saved network is in
+  range but cannot be joined, then reboots as a last resort. Retrying alone left
+  the display offline for almost eight hours.
 - Voice handover checks the household link before touching the receiver, always
   starts the receiver again after a failure or interruption, retries while
   Spotify registers the restarted device, and gives the receiver back to the
