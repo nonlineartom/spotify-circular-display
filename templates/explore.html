@@ -161,6 +161,9 @@
       {% endfor %}
       <p id="controls-brightness-note" hidden></p>
     </div>
+    {% if radio %}
+      <button type="button" id="controls-radio" class="utility-button">{{ icon('radio') }}Take me to Interdimensional Radio</button>
+    {% endif %}
     <p id="controls-status" class="utility-status" role="status" aria-live="polite"></p>
     {% set dock = 'controls' %}{% include 'music-dock.html' %}
   </div>

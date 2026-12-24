@@ -409,7 +409,7 @@ fi
 
 step "Installing graphical user service"
 sudo install -d -o "$APP_USER" -g "$APP_PRIMARY_GROUP" -m 0755 "$USER_SYSTEMD_DIR"
-for service in spotify-kiosk spotify-pygame; do
+for service in spotify-kiosk spotify-pygame spotify-radio; do
     rendered="$TEMP_ROOT/${service}.user.service"
     render_service "$PROJECT_DIR/services/${service}.service" "$rendered"
     sudo install -o "$APP_USER" -g "$APP_PRIMARY_GROUP" -m 0644 \

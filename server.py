@@ -25,6 +25,7 @@ import shutil
 import signal
 import socket
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -32,6 +33,7 @@ import urllib.parse
 from collections import OrderedDict, deque
 from datetime import date
 from functools import wraps
+from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import requests
@@ -449,7 +451,7 @@ def _normalize_config(config):
     """Return a type-safe copy while preserving unknown forward-compatible keys."""
     normalized = dict(config) if isinstance(config, dict) else {}
 
-    for section_name in ("security", "spotify_session", "spotify_handover", "wled", "backlight", "weather"):
+    for section_name in ("security", "spotify_session", "spotify_handover", "wled", "backlight", "weather", "radio"):
         if section_name not in normalized:
             continue
         section = normalized[section_name]
@@ -3841,7 +3843,10 @@ def receiver_identity_error(error):
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template(
+        "index.html",
+        radio=bool(_radio_playlist_url()) and _backlight_request_is_trusted_local(),
+    )
 
 
 @app.route("/owner")
@@ -4614,6 +4619,86 @@ def control_volume():
     if resp.status_code == 200:
         return jsonify({"status": "ok", "percent": percent})
     return jsonify({"error": f"Local player API error: {resp.status_code}"}), 502
+
+
+# ── Interdimensional Radio ──
+# The radio is Suno in its own Chromium. Its user service conflicts with the
+# kiosk's, so starting it closes this display and closing it brings this back.
+RADIO_SERVICE = "spotify-radio.service"
+_RADIO_PLAYLIST = re.compile(r"https://suno\.com/playlist/[0-9a-f-]{36}")
+_radio_interrupted_spotify = threading.Event()
+
+
+def _radio_playlist_url():
+    url = load_config().get("radio", {}).get("playlist_url")
+    return url if isinstance(url, str) and _RADIO_PLAYLIST.fullmatch(url) else None
+
+
+def _player_command(name):
+    try:
+        return _http.post(f"{GO_LIBRESPOT_API_BASE}/player/{name}", timeout=2.5).status_code == 200
+    except requests.RequestException:
+        return False
+
+
+def _sound_device_is_free():
+    for status in Path("/proc/asound").glob("card*/pcm*p/sub*/status"):
+        try:
+            if status.read_text().strip() != "closed":
+                return False
+        except OSError:
+            continue
+    return True
+
+
+def _resume_spotify_after_radio():
+    # The sound server holds the output for a few seconds after the radio.
+    deadline = time.monotonic() + 15
+    while not _sound_device_is_free() and time.monotonic() < deadline:
+        time.sleep(0.5)
+    state, available = read_playback_state_with_availability()
+    if available and state and not state.get("is_playing"):
+        _player_command("resume")
+
+
+@app.post("/api/radio/start")
+def radio_start():
+    """Swap the kiosk for the radio. Only the display itself may do this."""
+    if not _backlight_request_is_trusted_local():
+        return jsonify({"error": "The radio is only available on the display"}), 403
+    if not _radio_playlist_url():
+        return jsonify({"error": "No radio playlist is configured"}), 409
+
+    state, _available = read_playback_state_with_availability()
+    interrupted = bool(state and state.get("is_playing"))
+    if interrupted and not _player_command("pause"):
+        return jsonify({"error": "Spotify did not pause"}), 502
+    if interrupted:
+        _radio_interrupted_spotify.set()
+    try:
+        subprocess.run(
+            ["systemctl", "--user", "start", "--no-block", RADIO_SERVICE],
+            check=True, capture_output=True, timeout=5,
+            env={**os.environ, "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}"},
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        app.logger.error("Radio did not start: %s", error)
+        if interrupted:
+            _radio_interrupted_spotify.clear()
+            _player_command("resume")
+        return jsonify({"error": "The radio did not start"}), 503
+    return jsonify({"status": "starting"}), 202
+
+
+@app.post("/api/radio/finished")
+def radio_finished():
+    """Called by the radio service as it closes."""
+    if not _backlight_request_is_trusted_local():
+        return jsonify({"error": "The radio is only available on the display"}), 403
+    if _radio_interrupted_spotify.is_set():
+        _radio_interrupted_spotify.clear()
+        threading.Thread(target=_resume_spotify_after_radio, daemon=True).start()
+    return jsonify({"status": "ok"})
 
 
 @app.route("/api/backlight", methods=["GET", "POST"])

@@ -1386,6 +1386,15 @@
     $("vinyl-undo-button").addEventListener("click",()=>changeVinyl(true));
     $("explore-close").addEventListener("click",()=>close());
     $("controls-close").addEventListener("click",()=>close());
+    // On success this whole page is closed to make room for the radio.
+    $("controls-radio")?.addEventListener("click",async event=>{
+      const button=event.currentTarget, status=$("controls-status");
+      button.disabled=true;status.textContent="Tuning in…";
+      let ok=false;
+      try { ok=(await fetch("/api/radio/start",{method:"POST"})).ok; } catch {}
+      if(ok) await new Promise(resolve=>setTimeout(resolve,15000));
+      button.disabled=false;status.textContent="The radio didn’t start. Please try again.";
+    });
     $("controls-play").addEventListener("click",()=>transport("play-pause"));
     $("controls-next").addEventListener("click",()=>transport("next"));
     $("controls-previous").addEventListener("click",()=>transport("previous"));

@@ -17,6 +17,9 @@
     "ramp_interval_ms": 150,
     "retry_interval_seconds": 2
   },
+  "radio": {
+    "playlist_url": ""
+  },
   "wled": {
     "enabled": false,
     "devices": [],

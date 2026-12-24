@@ -42,6 +42,7 @@ MOCK_CONFIG.write_text(json.dumps({
     "security": {"session_secret": "mock-session-secret", "owner_token": "mock-owner-token"},
     "backlight": {"enabled": False},
     "wled": {"enabled": False, "devices": []},
+    "radio": {"playlist_url": "https://suno.com/playlist/00000000-0000-0000-0000-000000000000"},
 }), encoding="utf-8")
 os.chmod(MOCK_CONFIG, 0o600)
 os.environ["SPOTIFY_DISPLAY_CONFIG"] = str(MOCK_CONFIG)

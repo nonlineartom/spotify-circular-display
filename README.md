@@ -280,6 +280,7 @@ private operator acceptance notes.
 | `spotify-display.service` | Waitress/Flask API and web assets |
 | `spotify-kiosk.service` | Chromium graphical user service |
 | `spotify-pygame.service` | Alternative graphical user service |
+| `spotify-radio.service` | Interdimensional Radio; replaces the kiosk until it is closed |
 | `spotify-network-watchdog.service` | Debounced link, receiver and web-server recovery |
 | `spotify-wled.path` | Activates WLED when configuration changes |
 | `spotify-wled.service` | Optional LED renderer; exits at once while WLED is off |

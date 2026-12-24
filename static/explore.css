@@ -302,6 +302,12 @@
 #controls-time input::-webkit-slider-thumb { width:28px; height:28px; transform:translateY(-9px); }
 #controls-brightness-note,#controls-status { text-align:center; color:var(--panel-muted); font-size:19px; }
 #controls-status { position:absolute; left:192px; top:792px; width:696px; color:var(--panel-gold); }
+#controls-radio { position:absolute; left:50%; top:724px; transform:translateX(-50%); white-space:nowrap; }
+/* The radio button takes its room from the gaps above it. */
+.controls-shell:has(#controls-radio) #controls-now-playing { top:216px; height:170px; }
+.controls-shell:has(#controls-radio) #controls-art { width:170px; height:170px; }
+.controls-shell:has(#controls-radio) .controls-transport { top:398px; }
+.controls-shell:has(#controls-radio):not(.no-track) .controls-levels { top:529px; }
 #controls-art:has(>.panel-icon) { display:grid; place-items:center; }
 #controls-art>.panel-icon { width:85px; height:85px; color:var(--panel-gold); }
 #vinyl-undo {

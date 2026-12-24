@@ -34,6 +34,8 @@ node --check static/explore.js
 node --check static/collection-editor.js
 node --check static/touch-keyboard.js
 node --check static/owner.js
+node --check radio/radio.js
+node --check radio/background.js
 node --check static/vendor/qrcode-generator-1.4.4.js
 node --check static/vendor/gradient-backdrops.js
 node --check static/idle-backdrop.js

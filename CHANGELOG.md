@@ -6,6 +6,15 @@ numbers, so audit remediation is recorded under `Unreleased`.
 
 ## Unreleased
 
+### Added
+
+- Interdimensional Radio: a button in Controls pauses Spotify, closes the
+  kiosk and plays a Suno playlist in a Chromium of its own, through the same
+  audio output. The X, a crash or a reboot returns to Spotify, which resumes if
+  the radio interrupted it. Set `radio.playlist_url` in `config.json` to show
+  the button; the Suno sign-in is kept in `~/.config/spotify-radio-chromium`.
+  Setup installs `spotify-radio.service` alongside the kiosk.
+
 ### Changed
 
 - The full-size record shows through compact glass captions near the rim.
