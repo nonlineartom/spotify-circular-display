@@ -50,6 +50,7 @@ from flask import (
     session,
 )
 
+import longplay
 from backlight import BacklightController
 from collection_routes import register_collection_routes
 from vinyl_library import load_vinyls
@@ -3847,6 +3848,13 @@ def receiver_identity_error(error):
 
 @app.route("/")
 def index():
+    local = _backlight_request_is_trusted_local()
+    if local and request.args.get("classic") != "1":
+        settings = longplay.preferences(sys.modules[__name__])
+        if settings["player"] == "longplay" or request.args.get("longplay") == "1":
+            return render_template(
+                "longplay.html", radio=bool(_radio_playlist_url()), settings=settings,
+            )
     return render_template(
         "index.html",
         radio=bool(_radio_playlist_url()) and _backlight_request_is_trusted_local(),
@@ -3856,7 +3864,11 @@ def index():
 @app.route("/owner")
 def owner_page():
     """Public shell; account and device details stay behind owner APIs."""
-    return render_template("owner.html")
+    return render_template(
+        "owner.html", panel=_backlight_request_is_trusted_local(),
+        longplay_on=longplay.preferences(sys.modules[__name__])["player"] == "longplay"
+        if _backlight_request_is_trusted_local() else False,
+    )
 
 
 @app.route("/connect")
@@ -5040,7 +5052,11 @@ def library_item():
         # Only presentation fields belong in the browser; future crate fields
         # must not accidentally expose account data through the detail route.
         detail = {key: item[key] for key in ("id", "title", "subtitle", "uri", "image", "accent") if key in item}
+        extra = {}
+        if kind == "album" and request.args.get("pressing") == "1":
+            extra["pressing"] = longplay.pressing(sys.modules[__name__], uri, tracks, album_metadata)
         return jsonify({
+            **extra,
             "item": detail,
             "kind": kind,
             "album_metadata": album_metadata,
@@ -5137,6 +5153,9 @@ def library_queue():
                 return changed
         if not tracks:
             return jsonify({"error": "Track list is unavailable. Try again when tracks have loaded."}), 503
+        if "confirmation" in data:
+            if not longplay.claim_confirmation(data["confirmation"], context["profile_epoch"]):
+                return jsonify(error="Check the queue before sending again.", code="check_queue"), 409
         deadline = time.monotonic() + LIBRARY_QUEUE_BUDGET_SECONDS
         for track in tracks:
             if time.monotonic() >= deadline:
@@ -5390,6 +5409,12 @@ def control_queue():
     if not isinstance(uri, str):
         return jsonify({"error": "uri must be a string"}), 400
 
+    # Take the session before metadata I/O. Older LAN clients may omit
+    # profile_epoch, but a handoff during this request still invalidates it.
+    epoch = _receiver_identity_snapshot()["epoch"]
+    if "profile_epoch" in data and not _same_secret(data["profile_epoch"], epoch):
+        return _profile_changed_response()
+
     if uri.startswith("spotify:album:"):
         _aid, _aname, shelf = artist_shelf_albums()
         if uri not in {a["uri"] for a in shelf}:
@@ -5422,7 +5447,12 @@ def control_queue():
             if time.monotonic() >= deadline:
                 failure = "Queueing took too long. Check the queue in Spotify before adding this again."
                 break
-            ok, msg = _queue_uri_local(track_uri)
+            # A disconnect can run between writes, as in library_queue().
+            # Do not hold the identity lock across the receiver request.
+            with _receiver_command_lock:
+                if _receiver_identity_snapshot()["epoch"] != epoch:
+                    return _profile_changed_response()
+                ok, msg = _queue_uri_local(track_uri)
             if not ok:
                 failure = msg  # partial stack: report what landed
                 break
@@ -6511,6 +6541,7 @@ def _start_background_services():
 
 
 register_collection_routes(app, sys.modules[__name__])
+longplay.register(app, sys.modules[__name__])
 
 
 if __name__ == "__main__":

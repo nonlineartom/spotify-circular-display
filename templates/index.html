@@ -4174,6 +4174,7 @@
     const item = tlViewAlbum || { uri: "spotify:album:" + state.albumId };
     const url = queue ? "/api/control/queue" : tlViewAlbum ? "/api/artist/play" : "/api/album/play-track";
     const body = tlViewAlbum ? { uri: item.uri, skip_to_uri: uri || undefined } : { uri };
+    if (queue) body.profile_epoch = crateProfileEpoch;
     const request = new AbortController();
     const timeout = setTimeout(() => request.abort(), queue ? 45000 : PLAY_TIMEOUT_MS);
     tlCommand = request;
@@ -4190,7 +4191,8 @@
       const data = await readControlResponse(r);
       if (tlCommand !== request || prior.profileRevision !== crateProfileRevision) return;
       if (!r.ok) {
-        tlStatus.textContent = queue && r.status === 409 ? "Another album is being queued."
+        tlStatus.textContent = queue && data.code === "profile_changed" ? "Listener changed. Check the queue in Spotify."
+          : queue && r.status === 409 ? "Another album is being queued."
           : queue ? "Couldn’t queue this album." : "Couldn’t start playback. Check Spotify.";
         return;
       }
@@ -5858,6 +5860,10 @@
       clearPlayerNotice();
     },
     setModal: (open, activeModal) => {
+      if (!open && FLAGS.get("from") === "longplay" && FLAGS.get("classic") === "1") {
+        location.replace("/");
+        return;
+      }
       utilityPanelOpen = open;
       updateWledChipVisibility();
       syncIdleBackdrop();

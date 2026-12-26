@@ -1,0 +1,263 @@
+@font-face {
+  font-family: DM;
+  src: url(dm.woff2);
+}
+@font-face {
+  font-family: Archivo;
+  src: url(archivo.woff2);
+  font-weight: 100 900;
+}
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+html {
+  background: #f5efe3;
+  color: #1c1d1a;
+  font:
+    16px/1.2 DM,
+    sans-serif;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 32rem;
+  margin: auto;
+  padding: 1.3rem 1.4rem;
+}
+header,
+nav,
+#album,
+#split {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+h1 {
+  font: 650 2rem/1 Archivo;
+  letter-spacing: -0.06em;
+  margin: 0;
+}
+h1 span {
+  color: #ed5725;
+}
+a,
+button {
+  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #1c1e1b;
+  border-radius: 3rem;
+  min-height: 2.9rem;
+  padding: 0 1.25rem;
+  color: #f7f2e9;
+  cursor: pointer;
+  font: 650 1rem DM;
+  text-decoration: none;
+  touch-action: manipulation;
+}
+.close,
+#split button {
+  padding: 0;
+  flex: none;
+  font: 500 1.8rem/1 DM;
+  background: #0000000b;
+  color: #191919;
+  width: 2.85rem;
+}
+button:disabled {
+  opacity: 0.35;
+}
+#album {
+  margin: 1.3rem auto 1.1rem;
+  justify-content: flex-start;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid #19191726;
+  gap: 1rem;
+}
+#sleeve {
+  width: 4.75rem;
+  aspect-ratio: 1;
+  object-fit: contain;
+  background: #e0d8c7;
+  border-radius: 4px;
+}
+#copy {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+#title {
+  font: 650 1.5rem/1 Archivo;
+  letter-spacing: -0.05em;
+}
+p {
+  margin: 0.25rem 0 0;
+}
+label {
+  display: block;
+  font-weight: 650;
+  margin: 1rem 0 0.4rem;
+  letter-spacing: -0.025em;
+}
+input,
+select,
+textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  border-radius: 0.8rem;
+  background: #fffbf4;
+  color: #1a1b18;
+  padding: 0 0.75rem;
+  border: 1px solid #1b1a1935;
+  font: 500 1rem/1.28 DM;
+  min-height: 2.9rem;
+}
+textarea {
+  padding: 0.65rem 0.82rem;
+  resize: none;
+}
+small,
+#timing {
+  font-size: 0.89rem;
+  color: #685f51;
+  display: block;
+  margin-top: 0.5rem;
+}
+#timing {
+  color: #302c26;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.timeline {
+  overflow: hidden;
+  background: #272823;
+  height: 0.45rem;
+  border-radius: 2rem;
+  margin-top: 1rem;
+}
+.timeline b {
+  display: block;
+  background: #fc5d29;
+  height: 100%;
+}
+nav {
+  margin-top: 1rem;
+  padding-bottom: 1.25rem;
+}
+#listen {
+  padding: 0;
+  background: none;
+}
+#listen img {
+  width: 6.6rem;
+}
+#save {
+  background: #ff5b2a;
+  color: #20150d;
+  padding: 0 1.4rem;
+}
+#status {
+  font-size: 0.95rem;
+  margin: 1rem 0 0.5rem;
+  color: #883209;
+  font-weight: 580;
+  text-align: center;
+}
+#status:empty {
+  display: none;
+}
+#again,
+#unlock {
+  margin: 1rem auto;
+}
+.panel {
+  font-size: 25px;
+  overflow: hidden;
+}
+.panel body {
+  height: 100vh;
+  display: grid;
+  place-items: center;
+}
+.panel main {
+  width: 746px;
+  max-width: none;
+  padding: 0;
+  height: 84vh;
+  margin: 0;
+  position: relative;
+}
+.panel header {
+  padding: 0 115px;
+}
+.panel #fields {
+  width: 704px;
+  margin: 10px auto;
+  height: 65vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding: 0 14px 60px;
+}
+.panel #album {
+  margin: 14px auto 6px;
+  padding-bottom: 14px;
+}
+.panel #sleeve {
+  width: 106px;
+}
+.panel label {
+  margin: 0.65rem 0 0.38rem;
+}
+.panel #status {
+  font-size: 24px;
+  max-width: 620px;
+  line-height: 1.2;
+  margin: 12px auto;
+}
+.panel .editing #fields {
+  height: 35vh;
+  padding-bottom: 15vh;
+}
+.panel #keys {
+  margin-top: 8px;
+}
+.panel input,
+.panel select,
+.panel textarea {
+  font-size: 28px;
+}
+.panel #save {
+  min-height: 83px;
+}
+.panel #split button,
+.panel .close {
+  width: 80px;
+  min-height: 80px;
+}
+.panel .touch-key-actions .touch-key {
+  font-size: 22px;
+}
+.panel .touch-key-actions .touch-key-space {
+  flex-basis: 180px;
+}
+@media (max-width: 375px) {
+  html:not(.panel) main {
+    padding: 1rem;
+  }
+  .close {
+    width: 2.7rem;
+  }
+  h1 {
+    font-size: 1.7rem;
+  }
+  #save {
+    padding: 0 0.9rem;
+  }
+}

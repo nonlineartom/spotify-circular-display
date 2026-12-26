@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en-GB" data-finish="{{ settings.finish }}" data-speed="{{ settings.speed }}" data-radio="{{ 'yes' if radio else 'no' }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="data:,">
+  <title>Longplay · Listening room</title>
+  <link rel="preload" href="/static/longplay/archivo.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/longplay/panel.css">
+  <link rel="stylesheet" href="/static/longplay/live.css">
+</head>
+<body>
+<div id="frame">
+  <main id="screen" aria-label="Round display" tabindex="-1">
+    <div id="panel" class="fixed-art"></div>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <div id="boot"><strong>Longplay<span>.</span></strong><a href="/?classic=1">Open Classic</a></div>
+  </main>
+</div>
+<script>
+  // A missing or broken asset should never strand the kiosk on a blank panel.
+  window.bootTimer = setTimeout(function() {
+    if (!document.documentElement.classList.contains('ready')) location.replace('/?classic=1');
+  }, 9000);
+</script>
+<script src="/static/vendor/qrcode-generator-1.4.4.js"></script>
+<script src="/static/longplay/icons.js"></script>
+<script src="/static/longplay/views.js"></script>
+<script src="/static/longplay/motion.js"></script>
+<script src="/static/longplay/library.js"></script>
+<script src="/static/longplay/receiver.js"></script>
+<script src="/static/longplay/controller.js"></script>
+</body>
+</html>

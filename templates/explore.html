@@ -149,13 +149,14 @@
     </div>
     <div class="controls-levels">
       {% for name, label, glyph in [('volume','Volume','volume'),('brightness','Screen brightness','light')] %}
+        {% set step = 10 if name == 'brightness' else 5 %}
         <div class="controls-slider" id="controls-{{ name }}-row" {% if name == 'brightness' %}hidden{% endif %}>
           <label for="controls-{{ name }}" aria-label="{{ label }}">{{ icon(glyph) }}</label>
-          <button type="button" data-level="{{ name }}" data-step="-5" aria-label="Decrease {{ label|lower }}">−</button>
+          <button type="button" data-level="{{ name }}" data-step="-{{ step }}" aria-label="Decrease {{ label|lower }}">−</button>
           <div class="controls-drag">
-            <input type="range" id="controls-{{ name }}" min="0" max="100" value="50" aria-label="{{ label }}">
+            <input type="range" id="controls-{{ name }}" step="{{ 10 if name == 'brightness' else 1 }}" min="0" max="100" value="50" aria-label="{{ label }}">
           </div>
-          <button type="button" data-level="{{ name }}" data-step="5" aria-label="Increase {{ label|lower }}">+</button>
+          <button type="button" data-level="{{ name }}" data-step="{{ step }}" aria-label="Increase {{ label|lower }}">+</button>
           <output id="controls-{{ name }}-value" for="controls-{{ name }}" aria-live="off">50%</output>
         </div>
       {% endfor %}

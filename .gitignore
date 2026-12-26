@@ -53,3 +53,5 @@ docs/AUDIT_2026-09-12.md
 docs/WLED_DROPOUT_FIX_2026-09-12.md
 TODO_RELEASE_POLISH.md
 /venv
+/data/longplay-panel.json
+/data/longplay-pressings.json

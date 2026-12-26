@@ -37,7 +37,6 @@ SERVER_URL = os.environ.get("SPOTIFY_DISPLAY_URL", "http://127.0.0.1:5000").rstr
 
 _stop = threading.Event()
 _actions = queue.Queue(maxsize=16)
-_volume_percent = 50
 
 
 def _request(method, path, payload=None):
@@ -51,20 +50,19 @@ def _request(method, path, payload=None):
 
 
 def _refresh_volume():
-    global _volume_percent
+    """Only issue a relative step from an observed, current volume."""
     response = _request("GET", "/api/now-playing")
-    if response.status_code == 204:
-        return _volume_percent
+    if response.status_code != 200:
+        raise RuntimeError("Current playback volume unavailable")
     payload = response.json()
-    try:
-        _volume_percent = max(0, min(100, int(payload.get("volume_percent"))))
-    except (AttributeError, TypeError, ValueError):
-        pass
-    return _volume_percent
+    device = payload.get("device") if isinstance(payload, dict) else None
+    percent = device.get("volume_percent") if isinstance(device, dict) else None
+    if type(percent) is not int or not 0 <= percent <= 100:
+        raise RuntimeError("Invalid playback volume")
+    return percent
 
 
 def _perform(action):
-    global _volume_percent
     if action in ("previous", "next", "play_pause"):
         api_action = "play-pause" if action == "play_pause" else action
         _request("POST", f"/api/control/{api_action}")
@@ -73,7 +71,6 @@ def _perform(action):
     delta = VOLUME_STEP if action == "volume_up" else -VOLUME_STEP
     target = max(0, min(100, current + delta))
     _request("POST", "/api/control/volume", {"percent": target})
-    _volume_percent = target
 
 
 def _worker():

@@ -131,6 +131,14 @@
           <button id="health-refresh" class="button" type="button" aria-label="Refresh device health">Refresh</button>
         </div>
         <p id="health-notice" class="feedback error" role="status" hidden></p>
+        {% if panel %}
+        <button id="change-interface" class="line action" type="button" data-player="{{ 'classic' if longplay_on else 'longplay' }}">
+          <span>Use {{ 'Classic' if longplay_on else 'Longplay' }} player</span>{{ icon('next') }}
+        </button>
+        <p id="interface-status" role="status" hidden></p>
+        <script src="/static/longplay/switch.js" defer></script>
+        {% endif %}
+        <a class="line action" href="/longplay/pressings" id="pressing-link">Vinyl shelf &amp; side marks {{ icon('next') }}</a>
         <dl id="health-list"></dl>
         <button id="show-shortcuts" type="button" class="line action">Touch shortcuts {{ icon('next') }}</button>
         <a href="/connect?from=settings" id="how-to-play" class="line action">How to play {{ icon('next') }}</a>
@@ -138,6 +146,13 @@
       </section>
       <section id="shortcuts" class="scroll" data-page aria-label="Touch shortcuts" hidden>
         <dl>
+          {% if longplay_on %}
+          <div><dt>Tap the record</dt><dd>Show controls</dd></div>
+          <div><dt>Swipe up</dt><dd>Records</dd></div>
+          <div><dt>Hold the record</dt><dd>Needle Drop</dd></div>
+          <div><dt>Swipe sideways</dt><dd>Skip track</dd></div>
+          <div><dt>Menu → Room</dt><dd>Levels, radio and display</dd></div>
+          {% else %}
           <div><dt>Tap centre</dt><dd>Play or pause</dd></div>
           <div><dt>Swipe sideways</dt><dd>Skip track</dd></div>
           <div><dt>Slide two fingers up or down</dt><dd>Volume</dd></div>
@@ -145,6 +160,7 @@
           <div><dt>Pinch in</dt><dd>Record shelf</dd></div>
           <div><dt>Pinch out</dt><dd>Album tracks</dd></div>
           <div><dt>Slide three fingers up or down</dt><dd>Display brightness</dd></div>
+          {% endif %}
         </dl>
       </section>
     </div>

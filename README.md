@@ -106,8 +106,13 @@ and **Centre** to return to the middle. Reduced Motion keeps covers equally
 sized and removes coasting. See [motion notes](docs/WATCH_GRID_MOTION.md).
 
 In **Controls**, drag horizontally to change volume or screen brightness,
-or step by five points using **− / +**. A single tap on a level track leaves
+or use **− / +** for five-point volume steps or ten-point brightness steps.
+A single tap on a level track leaves
 the value alone. The song's seek bar still accepts a direct tap.
+
+## Longplay
+
+The [Longplay panel guide](docs/LONGPLAY.md) covers the opt-in circular interface, shelf notes, cue dial, Stack, Time finder, switching players and offline tests.
 
 ## Architecture
 

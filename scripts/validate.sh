@@ -16,7 +16,7 @@ fi
 [ -x "$PYTHON_BIN" ] || { echo "Python interpreter not found: $PYTHON_BIN" >&2; exit 1; }
 
 echo "[1/6] Python compilation"
-"$PYTHON_BIN" -m compileall -q server.py vinyl_library.py collection_routes.py display.py gpio_buttons.py wled_sync.py scripts tests
+"$PYTHON_BIN" -m compileall -q server.py longplay.py vinyl_library.py collection_routes.py display.py gpio_buttons.py wled_sync.py scripts tests
 
 echo "[2/6] Python tests"
 "$PYTHON_BIN" -m pytest -q
@@ -29,7 +29,10 @@ done < <(find . \
     -prune -o -name '*.sh' -type f -print | sort)
 
 echo "[4/6] JavaScript syntax"
-"$PYTHON_BIN" scripts/check_inline_js.py templates/index.html templates/join.html templates/connect.html templates/owner.html
+"$PYTHON_BIN" scripts/check_inline_js.py templates/index.html templates/join.html templates/connect.html templates/owner.html templates/longplay.html templates/pressings.html
+for script in static/longplay/*.js; do
+    node --check "$script"
+done
 node --check static/explore.js
 node --check static/collection-editor.js
 node --check static/touch-keyboard.js

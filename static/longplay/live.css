@@ -1,0 +1,558 @@
+/* Output is a real circle. Only scale for a smaller or rotated viewport. */
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #040504;
+}
+body {
+  display: grid;
+  place-items: center;
+}
+#frame {
+  position: relative;
+  width: 100vmin;
+  height: 100vmin;
+}
+#screen {
+  touch-action: auto;
+  overscroll-behavior: none;
+}
+.reveal,
+.rail,
+.budget,
+.fan,
+.wheel,
+.wake,
+.hero-disc,
+.matrix,
+#seek {
+  touch-action: none;
+}
+#boot {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  background: #121212;
+  color: var(--cream);
+  z-index: 20;
+}
+#boot strong {
+  font: 680 105px Archivo;
+  letter-spacing: -0.07em;
+}
+#boot span {
+  color: var(--orange);
+}
+#boot a {
+  font-size: 32px;
+  color: inherit;
+  padding: 42px;
+}
+html.ready #boot {
+  display: none;
+}
+.cover {
+  background: radial-gradient(circle at 50% 45%, #373930, #171816);
+  color: #eadaaf;
+  isolation: isolate;
+}
+.cover > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.cover > .ico {
+  position: absolute;
+  inset: 27%;
+  width: 46%;
+  height: 46%;
+  opacity: 0.6;
+  z-index: -1;
+}
+.cover:has(img) > .ico {
+  display: none;
+}
+#panel .image {
+  border-radius: 50%;
+  background: #b05d37 url('sun.webp') 50% 50% / cover;
+}
+#panel .image .ico {
+  display: none;
+}
+#screen .source-brand {
+  position: absolute;
+  z-index: 5;
+  bottom: 32px;
+  left: 50%;
+  transform: translateX(-50%);
+  height: 78px;
+  width: 182px;
+  display: grid;
+  place-items: center;
+}
+#screen .source-brand img {
+  height: 32px;
+}
+#screen .cue + .source-brand {
+  bottom: 8px;
+  padding: 0 16px;
+  border-radius: 80px;
+  background: #0b0c0c;
+}
+#screen .cue + .source-brand img {
+  height: 26px;
+}
+#screen .listen + .source-brand {
+  bottom: 44px;
+}
+#screen .deck + .source-brand {
+  bottom: 38px;
+}
+#screen .menu + .source-brand {
+  bottom: 6px;
+  height: 60px;
+}
+#screen .menu + .source-brand img {
+  height: 24px;
+}
+#screen .listen .grip {
+  display: none;
+}
+#screen .source-brand:active {
+  opacity: 1;
+}
+#panel.pending .primary,
+#panel.pending .toggle {
+  box-shadow: 0 0 0 4px #f5ebce;
+}
+#notice {
+  text-align: center;
+  bottom: 93px;
+}
+#screen:has(.listen) #notice {
+  bottom: 110px;
+}
+.welcome .lamp {
+  --tint: #d85827;
+}
+.welcome .arch text {
+  font-size: 23px;
+  letter-spacing: 6px;
+}
+.hero-disc {
+  position: absolute;
+  top: 145px;
+  left: 239px;
+  width: 602px;
+  height: 602px;
+  border-radius: 50%;
+}
+.welcome h1 {
+  position: absolute;
+  left: 110px;
+  right: 110px;
+  top: 770px;
+  font-size: 62px;
+}
+.home-buttons {
+  position: absolute;
+  top: 877px;
+  gap: 17px;
+  left: 0;
+  right: 0;
+}
+.home-room,
+.home-search {
+  top: 473px;
+  width: 104px;
+  height: 104px;
+  background: #ffffff14;
+}
+.home-room {
+  left: 137px;
+}
+.home-search {
+  left: 943px;
+}
+#panel .home-buttons .primary {
+  min-width: 238px;
+}
+html[data-finish='sunburst'] .view:not(.display-view) .disc.intact .rotor,
+.example.sunburst .disc.intact .rotor {
+  background:
+    repeating-radial-gradient(
+      closest-side,
+      transparent 0 2px,
+      #0004 2.4px,
+      #fff1 3.1px,
+      transparent 4px
+    ),
+    conic-gradient(
+      from 36deg,
+      #0000 6%,
+      #ba73372b 14%,
+      #f0be7a30 17%,
+      #0000 24%,
+      #84431224 39%,
+      #fb632965 58%,
+      #ffe5a6aa 60%,
+      #d5421466 61%,
+      #0000 70%,
+      #0000 100%
+    );
+}
+#screen .uncut .disc .rotor {
+  inset: 9.4%;
+  border: none;
+}
+#screen .uncut .rotor .etched {
+  mask: radial-gradient(closest-side, #0000 0 94%, #000 94% 96%, #0000 96%);
+}
+#screen .intact .rotor:after {
+  content: '';
+  position: absolute;
+  left: 49%;
+  top: 0.7%;
+  width: 2%;
+  height: 5%;
+  background: var(--orange);
+  border-radius: 10px;
+}
+#screen .disc.intact .square {
+  background-color: #222;
+}
+#screen .listen .arch text {
+  letter-spacing: 3px;
+  white-space: pre;
+}
+#screen .disc.intact {
+  overflow: hidden;
+}
+#screen .new-info {
+  position: absolute;
+  left: 760px;
+  top: 46px;
+  width: 78px;
+  height: 78px;
+}
+#screen .new-info .ico {
+  width: 34px;
+  height: 34px;
+}
+#screen .nav-title {
+  max-width: 400px;
+  font-size: 51px;
+}
+#screen .groups .rows {
+  left: 186px;
+  right: 186px;
+  top: 228px;
+  max-height: 593px;
+}
+.group-bottom,
+.notes-buttons {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 860px;
+  gap: 16px;
+}
+.group-bottom .pill,
+.notes-buttons .pill {
+  font-size: 29px;
+  padding: 0 27px;
+}
+#panel .group-title {
+  font-size: 44px;
+}
+#screen .results .item span:not(.cover) {
+  min-width: 0;
+}
+#screen .results .item strong,
+#screen .results .item small {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+#screen .results .item small {
+  font-size: 26px;
+  letter-spacing: -0.01em;
+  margin-top: 3px;
+}
+#screen .results .rows {
+  top: 312px;
+  height: 540px;
+}
+#screen .results .pager {
+  top: 876px;
+}
+.sources {
+  position: absolute;
+  top: 219px;
+  left: 193px;
+  right: 193px;
+}
+.sources button {
+  font-size: 27px;
+}
+#screen .playlist-detail,
+.full-meta {
+  position: absolute;
+  inset: 230px 169px 244px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.playlist-detail .cover {
+  width: 359px;
+  margin: 0 auto 28px;
+}
+.full-meta .cover {
+  width: 275px;
+  margin: 0 auto 27px;
+}
+#screen .playlist-detail h2,
+#screen .playlist-detail p,
+.full-meta h2,
+.full-meta p {
+  position: static;
+  font-size: 50px;
+  line-height: 1.08;
+}
+#screen .playlist-detail p,
+.full-meta p {
+  font-size: 32px;
+  color: var(--muted);
+  margin-top: 12px;
+}
+#screen .links {
+  margin-top: 17px;
+  gap: 18px;
+  justify-content: flex-start;
+}
+.links .pill {
+  font-size: 30px;
+  min-height: 90px;
+  padding: 0 33px;
+}
+#screen .examples {
+  left: 236px;
+  right: 236px;
+}
+#screen .example .disc {
+  width: 264px;
+  height: 264px;
+}
+.no-cuts {
+  display: grid;
+  place-items: center;
+  font-size: 31px;
+  gap: 24px;
+  padding: 61px 0;
+}
+#screen .rail[aria-disabled='true'] {
+  opacity: 0.4;
+}
+#screen .note-text {
+  overflow-wrap: anywhere;
+}
+#screen .note-text .fact strong {
+  max-width: 70%;
+  text-align: right;
+}
+#screen .duration-status {
+  position: absolute;
+  top: 417px;
+  left: 210px;
+  right: 210px;
+  margin: auto;
+  width: max-content;
+  min-height: 70px;
+  font-size: 26px;
+  font-weight: 580;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--hot);
+}
+.duration-status .ico {
+  width: 29px;
+  height: 29px;
+}
+#screen .budget {
+  top: 197px;
+}
+#screen .fitseg {
+  top: 328px;
+}
+#screen .choices {
+  top: 499px;
+}
+#screen .fit .summary {
+  top: 816px;
+}
+#screen .take {
+  top: 915px;
+}
+#screen .nofit {
+  top: 548px;
+}
+#screen .fit .choices.solo {
+  top: 505px;
+}
+#screen .mixplay {
+  top: 906px;
+}
+#screen .spotify #open-code {
+  position: absolute;
+  top: 245px;
+  left: 290px;
+  width: 500px;
+  height: 500px;
+  background: white;
+  border-radius: 20px;
+  padding: 12px;
+}
+#open-code svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#screen .spotify p {
+  position: absolute;
+  left: 150px;
+  right: 150px;
+  top: 780px;
+  font-size: 31px;
+}
+#screen .qr-back {
+  left: 50%;
+  top: 914px;
+}
+#screen .empty .who {
+  top: 326px;
+}
+#screen .empty .albumactions {
+  top: 773px;
+}
+#screen .header-icon {
+  border-radius: 50%;
+}
+#screen .cue-hint {
+  font-size: 25px;
+}
+#screen .caption p,
+.nameplate p,
+.now-title div,
+.cue-title p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
+
+.fit.wrap-two {
+  display: -webkit-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  text-wrap: balance;
+  line-height: 1.035;
+}
+.nameplate p,
+.now-title div,
+.caption p,
+.cue-title p {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nameplate p {
+  max-width: 660px;
+  margin-inline: auto;
+}
+.uncut .nameplate p {
+  max-width: 620px;
+}
+#matches .item > span:not(.cover),
+.results .item span:not(.cover) {
+  min-width: 0;
+}
+#matches .item > span:not(.cover) :is(strong, small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The shared cover shape never applies to the house print or the spindle. */
+#screen #panel .disc .rotor .image {
+  border-radius: 50%;
+}
+#screen .menu + .source-brand {
+  bottom: 38px;
+  height: 73px;
+  background: var(--paper);
+  width: 152px;
+  border-radius: 18px;
+}
+#screen .menu .slice[data-do='stack'] {
+  top: 873px !important;
+  height: 110px;
+}
+#screen .cue + .source-brand {
+  bottom: 245px;
+  left: 50%;
+  height: 70px;
+  background: transparent;
+}
+#screen .cue + .source-brand img {
+  height: 30px;
+}
+#screen .cue-hint {
+  top: 545px;
+  font-size: 24px;
+}
+#screen .cue-play {
+  top: 434px;
+}
+#screen .menu .hub .disc .square {
+  inset: 15% 22% auto;
+  width: 56%;
+  height: 56%;
+}
+#screen .fitseg {
+  left: 256px;
+  right: 256px;
+}
+#screen .display-view .examples .disc {
+  overflow: hidden;
+}
+#screen .deck .mast {
+  font-size: 22px;
+}
+#screen .source-brand img {
+  pointer-events: none;
+}
+#screen .scroll {
+  overscroll-behavior-y: contain;
+}
+#screen .no-cuts strong {
+  font-weight: 550;
+}
+#screen .deck .now-title {
+  top: 631px;
+}
+#screen .welcome .hero-disc {
+  touch-action: none;
+}
