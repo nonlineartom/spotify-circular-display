@@ -44,8 +44,8 @@ const pill = (action, icon, text, classes = '') =>
 const at = (x, y) => `style="left:${x}px;top:${y}px"`;
 const position = (action, icon, text, x, y, classes = '') =>
   btn(action, at(x, y), text, 'plain centred ' + classes, piece(icon, text));
-function cover(r, cls = '') {
-  const image = r?.image;
+function cover(r, cls = '', grid = false) {
+  const image = (grid && r?.gridImage) || r?.image;
   return `<span class="cover ${cls}" aria-hidden="true">${ico('player')}${image ? `<img alt="" referrerpolicy="no-referrer" decoding="async" src="${escapeText(image)}" />` : ''}</span>`;
 }
 const shell = (cls, html) =>
@@ -261,7 +261,7 @@ function gridView() {
     'dark grid',
     header(groups[s.group], 'search', 'search', 'Search records') +
       `
-  <div class="matrix">${arr.map((r) => btn('detail:' + r.id, '', r.title + ' by ' + r.artist, 'cell', cover(r) + label(r.title))).join('')}</div>
+  <div class="matrix">${arr.map((r) => btn('detail:' + r.id, '', r.title + ' by ' + r.artist, 'cell', cover(r, '', true) + label(r.title))).join('')}</div>
   <nav class="pager">${pages > 1 ? round('page:-1', 'back', 'Previous six records') + count(s.page + 1, pages) + round('page:1', 'next', 'Next six records') : pill('groups', 'records', 'Collections', 'outline')}</nav>`
   );
 }

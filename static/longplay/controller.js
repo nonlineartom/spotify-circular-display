@@ -214,6 +214,7 @@ function render(direction = 0) {
   if (s.view === 'shelf' && focusRecord() && !focusRecord().playable)
     $('.shelfactions .primary').disabled = true;
 
+  prepareNextGrid();
   if (s.view === 'search') refreshResults();
   if (s.view === 'cue') mark(s.cue || 0);
   if (s.view === 'album') {
@@ -876,7 +877,18 @@ window.addEventListener(
   'error',
   (event) => {
     if (event.target instanceof HTMLImageElement) {
-      event.target.remove();
+      const img = event.target;
+      const cell = img.closest('.matrix .cell');
+      if (cell && s.view === 'grid' && panel.contains(cell)) {
+        const record = find(cell.dataset.do?.split(':')[1]);
+        if (record?.gridImage && record.image && img.getAttribute('src') === record.gridImage &&
+            record.image !== record.gridImage) {
+          record.gridImage = '';
+          img.src = record.image;
+          return;
+        }
+      }
+      img.remove();
       return;
     }
   },
@@ -885,6 +897,7 @@ window.addEventListener(
 panel.addEventListener('contextmenu', (e) => e.preventDefault());
 window.addEventListener('resize', fitWindow);
 document.addEventListener('visibilitychange', () => {
+  prepareNextGrid();
   motor();
   if (!document.hidden) poll();
 });

@@ -1396,6 +1396,21 @@ def _first_image_url(images):
     return url if isinstance(url, str) else ""
 
 
+def _grid_image(images):
+    """Offer an existing small variant for the 229 px grid. Never derive URLs."""
+    options = []
+    if isinstance(images, list):
+        for image in images:
+            if not isinstance(image, dict):
+                continue
+            w, h, url = image.get("width"), image.get("height"), image.get("url")
+            if (type(w) is int and type(h) is int and 229 <= w == h <= 360
+                    and isinstance(url, str)
+                    and re.fullmatch(r"https://i\.scdn\.co/image/[a-zA-Z0-9]{1,192}", url)):
+                options.append((w, url))
+    return {"grid_image": min(options)[1]} if options else {}
+
+
 def _token_lifetime(value):
     try:
         if isinstance(value, bool):
@@ -1449,6 +1464,7 @@ def fetch_artist_albums(artist_id, fallback_artist_name=""):
                 "title": a.get("name") if isinstance(a.get("name"), str) else "Album",
                 "subtitle": artist,
                 "image": _first_image_url(images),
+                **_grid_image(images),
                 "accent": "#8a6fd1",
                 "type": "album",
             })
@@ -2010,6 +2026,7 @@ def fetch_saved_albums(limit=50, account_id=None, profile_epoch=None):
             "subtitle": artist,
             "uri": uri,
             "image": _first_image_url(images),
+            **_grid_image(images),
             "accent": "#4cb8a4",
             "type": "album",
         })
@@ -2065,6 +2082,7 @@ def fetch_top_albums(limit=50, account_id=None, profile_epoch=None):
             "subtitle": artist,
             "uri": uri,
             "image": _first_image_url(images),
+            **_grid_image(images),
             "accent": "#c47bd8",
             "type": "album",
         })

@@ -69,6 +69,7 @@ function baseRecord(item = {}) {
     title: stringOf(item.title) || 'Untitled',
     artist: stringOf(item.subtitle),
     image: picture(item.image),
+    gridImage: picture(item.grid_image),
     tint: /^#[\da-f]{6}$/i.test(item.accent) ? item.accent : '#d67242',
     playable: item.playable !== false,
     format: 'Album',
@@ -84,7 +85,40 @@ function nowRecord() {
   if (!s.song) return placeholder;
   return { ...(find(s.song.id) || placeholder), ...s.song.album, artist: s.song.artist };
 }
+// At most one extra page. A handoff, a hidden window or rapid navigation
+// drops speculative work. Never block a visible image on the warm list.
+let warmedGrid = [], gridGeneration = 0, warmTimer;
+function clearGridWarmup() {
+  gridGeneration++;
+  clearTimeout(warmTimer);
+  warmedGrid.length = 0;
+}
+function prepareNextGrid() {
+  clearGridWarmup();
+  if (s.view !== 'grid' || document.hidden || s.offline || navigator.connection?.saveData) return;
+  const list = rack(), count = Math.ceil(list.length / 6);
+  if (count < 2) return;
+  const from = ((s.page + 1) % count) * 6;
+  const images = list.slice(from, from + 6).filter(r => r.gridImage);
+  if (!images.length) return;
+  const token = gridGeneration;
+  warmTimer = setTimeout(async () => {
+    await Promise.allSettled($$('.matrix img', panel).map(node => node.decode()));
+    if (gridGeneration !== token || s.view !== 'grid' || document.hidden || s.offline) return;
+    warmedGrid = images.map(r => {
+      const image = new Image();
+      image.referrerPolicy = 'no-referrer';
+      image.decoding = 'async';
+      image.fetchPriority = 'low';
+      image.src = r.gridImage;
+      image.decode().catch(() => {});
+      return image;
+    });
+  }, 80);
+}
+
 function forgetLibrary() {
+  clearGridWarmup();
   clearTimeout(crateTimer);
   scopeSerial++;
   crateTask = null;
@@ -118,6 +152,7 @@ function adoptLibrary(data) {
             title: fresh.title,
             artist: fresh.artist,
             image: fresh.image || existing.image,
+            gridImage: fresh.gridImage,
             tint: fresh.tint,
             playable: fresh.playable,
             groups: [],
@@ -127,6 +162,7 @@ function adoptLibrary(data) {
         next.set(key, existing || fresh);
       }
       const r = next.get(key);
+      if (!r.gridImage) r.gridImage = picture(item.grid_image);
       if (!r.groups.includes(sec.id)) r.groups.push(sec.id);
     }
   }
