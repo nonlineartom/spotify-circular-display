@@ -553,17 +553,12 @@ h3 {
 .disc.intact .glint {
   display: none;
 }
+/* Keep rotating groove marks neutral. Only the screen-fixed meter shows playback progress. */
 .disc.intact .etched {
   position: absolute;
   inset: 0;
   background: repeating-conic-gradient(#e9dfcb99 0 0.22deg, transparent 0.22deg 2deg);
   mask: radial-gradient(closest-side, #0000 0 94%, #000 94% 96%, #0000 96%);
-}
-.etched:before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: conic-gradient(var(--orange) 0deg 15deg, transparent 15deg 360deg);
 }
 .disc .square {
   position: absolute;

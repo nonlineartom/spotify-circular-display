@@ -214,16 +214,6 @@ html[data-finish='sunburst'] .view:not(.display-view) .disc.intact .rotor,
 #screen .uncut .rotor .etched {
   mask: radial-gradient(closest-side, #0000 0 94%, #000 94% 96%, #0000 96%);
 }
-#screen .intact .rotor:after {
-  content: '';
-  position: absolute;
-  left: 49%;
-  top: 0.7%;
-  width: 2%;
-  height: 5%;
-  background: var(--orange);
-  border-radius: 10px;
-}
 #screen .disc.intact .square {
   background-color: #222;
 }
