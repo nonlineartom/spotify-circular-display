@@ -53,7 +53,8 @@ from flask import (
 import longplay
 from backlight import BacklightController
 from collection_routes import register_collection_routes
-from vinyl_library import SPOTIFY_COVER, load_vinyls
+from vinyl_covers import CoverRefresh
+from vinyl_library import SPOTIFY_COVER, load_vinyls, with_grid_covers
 from spotify_profiles import (
     AliasCollisionError,
     ProfileLimitError,
@@ -3653,7 +3654,7 @@ def _rate_limit(max_requests, window_seconds):
 
 def _mutation_rate_policy(path):
     """Return a bounded route-specific (requests, seconds) allowance."""
-    if path == "/api/crate/refresh":
+    if path in ("/api/crate/refresh", "/api/vinyls/covers/refresh"):
         return 3, 60
     if path in ("/api/control/volume", "/api/backlight"):
         # The kiosk coalesces these gestures at roughly 150ms. Leave margin
@@ -3824,6 +3825,8 @@ def phone_error_page(response):
 
 @app.after_request
 def security_headers(response):
+    if request.path == "/api/now-playing" and _vinyl_covers.revision and _backlight_request_is_trusted_local():
+        response.headers["X-Vinyl-Grid"] = str(_vinyl_covers.revision)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "same-origin")
@@ -4908,7 +4911,10 @@ def idle_playlists():
 def crate():
     """Sections of browsable music for the kiosk crate UI."""
     _prune_expired_profiles()
-    return jsonify(crate_payload())
+    revision = _vinyl_covers.revision
+    response = jsonify(with_grid_covers(VINYLS_FILE, crate_payload()))
+    response.headers["X-Vinyl-Grid"] = str(revision)
+    return response
 
 
 @app.post("/api/crate/refresh")
@@ -6581,6 +6587,7 @@ def _start_background_services():
         _background_started = len(_background_components_started) == len(components)
 
 
+_vinyl_covers = CoverRefresh(sys.modules[__name__])
 register_collection_routes(app, sys.modules[__name__])
 longplay.register(app, sys.modules[__name__])
 

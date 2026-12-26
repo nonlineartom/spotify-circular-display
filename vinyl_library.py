@@ -106,7 +106,50 @@ def cache_grid_images(path, updates):
         return sum(merged[key]["url"] == url for key, url in updates.items() if key in merged)
 
 
-def load_vinyls(path):
+def grid_plan(path):
+    """Explicit refresh can renew a cover early. Repeated taps skip today's checks."""
+    grid = _read_grid(path)
+    items = load_vinyls(path, grid=grid)
+    eligible = [item for item in items if grid_key(item)]
+    expires = [grid[grid_key(item)]["expires"] for item in eligible if item.get("grid_image")]
+    cutoff = time.time() + GRID_TTL_SECONDS - 24 * 60 * 60
+    pending = [
+        item for item in eligible
+        if not item.get("grid_image") or grid[grid_key(item)]["expires"] <= cutoff
+    ]
+    return {
+        "total": len(items), "eligible": len(eligible), "ready": len(expires),
+        "expires_at": min(expires, default=None), "pending": len(pending),
+    }, pending
+
+
+def with_grid_covers(path, payload):
+    """Overlay the local index even for a crate built before a refresh or expiry.
+
+    Preserve the cached profile, row order, selection and all original covers.
+    """
+    sections = []
+    for section in payload.get("sections", []):
+        if section.get("id") == "vinyls":
+            grid = _read_grid(path)
+            items = []
+            for old in section.get("items", []):
+                item = dict(old)
+                item.pop("grid_image", None)
+                _attach_grid(item, grid)
+                items.append(item)
+            section = dict(section, items=items)
+        sections.append(section)
+    return dict(payload, sections=sections)
+
+
+def _attach_grid(item, grid):
+    cover = grid.get(grid_key(item), {}).get("url")
+    if cover and cover != item.get("image"):
+        item["grid_image"] = cover
+
+
+def load_vinyls(path, *, grid=None):
     """Return verified album mappings only; keep import notes out of the UI."""
     try:
         with open(path, "rb") as source:
@@ -120,7 +163,8 @@ def load_vinyls(path):
     if not isinstance(albums, list):
         return []
 
-    grid = _read_grid(path)
+    if grid is None:
+        grid = _read_grid(path)
     items, seen = [], set()
     for album in albums[:MAX_VINYLS]:
         if not isinstance(album, dict):
@@ -142,9 +186,7 @@ def load_vinyls(path):
             "accent": "#d8b96a",
             "type": "album",
         }
-        cover = grid.get(grid_key(item), {}).get("url")
-        if cover and cover != item["image"]:
-            item["grid_image"] = cover
+        _attach_grid(item, grid)
         if album.get("availability") == "unavailable":
             item["playable"] = False
             note = album.get("availability_note")

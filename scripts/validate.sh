@@ -16,7 +16,7 @@ fi
 [ -x "$PYTHON_BIN" ] || { echo "Python interpreter not found: $PYTHON_BIN" >&2; exit 1; }
 
 echo "[1/6] Python compilation"
-"$PYTHON_BIN" -m compileall -q server.py longplay.py vinyl_library.py collection_routes.py display.py gpio_buttons.py wled_sync.py scripts tests
+"$PYTHON_BIN" -m compileall -q server.py longplay.py vinyl_library.py vinyl_covers.py collection_routes.py display.py gpio_buttons.py wled_sync.py scripts tests
 
 echo "[2/6] Python tests"
 "$PYTHON_BIN" -m pytest -q

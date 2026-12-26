@@ -4,6 +4,7 @@ Every navigation, asset and API request is fulfilled locally. No Pi, authenticat
 session, settings file, Spotify account or lighting hardware is needed.
 """
 
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -23,7 +24,7 @@ PHONE = "https://display.test"
 @pytest.fixture(scope="module")
 def browser():
     with sync_playwright() as runtime:
-        chromium = runtime.chromium.launch()
+        chromium = runtime.chromium.launch(channel=os.environ.get("PLAYWRIGHT_CHANNEL"))
         yield chromium
         chromium.close()
 
@@ -92,6 +93,13 @@ def ui(browser):
                                        "expires_in": 600, "pairing_id": "requested"})
         if path == "/api/auth/disconnect":
             return route.fulfill(status=204)
+        if path in ("/api/vinyls/covers", "/api/vinyls/covers/refresh"):
+            if request.method == "POST":
+                state["covers"] = {"checked": 12, "planned": 71, "running": True}
+            return route.fulfill(json={
+                "total": 71, "eligible": 71, "ready": 0, "pending": 71, "running": False,
+                "problem": "", "retry_after": 0, "expires_at": None, **state.get("covers", {}),
+            })
         if path == "/api/diagnostics":
             return route.fulfill(json={"wled": {"runtime": {"ok": False, "stale": True}}})
         if path == "/api/wled/status":
@@ -239,6 +247,53 @@ def test_pairing_requires_the_matching_completion_receipt(ui, matching):
     )
     expect(qr).to_have_count(0)
     expect(page.locator("#pairing-link")).to_be_empty()
+
+
+@pytest.mark.parametrize("origin", [KIOSK, PHONE])
+def test_vinyl_covers_refresh_can_be_left_and_reopened(ui, origin):
+    page, state = ui
+    page.clock.install()
+    if origin == PHONE:
+        page.set_viewport_size({"width": 360, "height": 780})
+        state["overview"]["local_kiosk"] = False
+    page.goto(origin + "/owner#health")
+    button, status = page.locator("#cover-refresh"), page.locator("#cover-status")
+    expect(button).to_be_enabled()
+    expect(button).to_be_in_viewport()
+    expect(status).to_contain_text("71 to check")
+    if origin == KIOSK:
+        box = button.bounding_box()
+        assert all((x - 540)**2 + (y - 540)**2 < 530**2
+                   for x in (box["x"], box["x"] + box["width"])
+                   for y in (box["y"], box["y"] + box["height"]))
+    page.tap("#cover-refresh")
+    expect(button).to_be_disabled()
+    expect(status).to_contain_text("Checked 12 of 71")
+    expect(page.locator("#cover-progress")).to_be_visible()
+    page.tap('[aria-controls="library"]')
+    state["covers"]["checked"] = 48
+    page.tap('[aria-controls="health"]')
+    expect(status).to_contain_text("Checked 48 of 71")
+    state["covers"] = {"pending": 0, "ready": 71, "expires_at": 1800000000}
+    page.clock.fast_forward(3000)
+    expect(status).to_contain_text("71 of 71 ready")
+    expect(button).to_be_enabled()
+    expect(page.locator("#cover-progress")).to_be_hidden()
+    assert state["posts"] == [("/api/vinyls/covers/refresh", {"profile_epoch": "original"})]
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_vinyl_covers_rate_limit_and_recovery(ui):
+    page, state = ui
+    page.clock.install()
+    state["covers"] = {"ready": 30, "problem": "limited", "retry_after": 40}
+    page.goto(KIOSK + "/owner#health")
+    expect(page.locator("#cover-status")).to_contain_text("40 s")
+    expect(page.locator("#cover-refresh")).to_be_disabled()
+    state["covers"]["retry_after"] = 0
+    page.clock.fast_forward(11000)
+    expect(page.locator("#cover-refresh")).to_be_enabled()
+    assert state["posts"] == []
 
 
 def test_device_health_does_not_hide_stale_checks(ui):

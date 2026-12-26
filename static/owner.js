@@ -23,6 +23,7 @@
   let deviceSequence = 0, lightScroll = 0;
   let editingInput = null, touchKeyboard = null;
   let pendingNavigation = null;
+  let coverTimer, coverRequest = 0, coverBusy = false;
   function text(element, value) { element.textContent = value; }
   function message(id, value) {
     text($(id), value || "");
@@ -85,6 +86,7 @@
     $("owner-login").hidden = !required;
     $("owner-content").hidden = required;
     if (required) {
+      stopCoverStatus();
       clearTimeout(refreshTimer);
       cancelDiscovery();
       clearPairing();
@@ -118,6 +120,7 @@
   }
   function show(next, focus = true) {
     const wasNested = page !== section;
+    if (page === "health" && next !== page) stopCoverStatus();
     if (page === "pairing-panel" && next !== page) clearPairing();
     if (page === "add" && next !== page) cancelDiscovery();
     if (page === "person" && next !== page) selectedPerson = null;
@@ -133,6 +136,7 @@
     if (shown === "lighting") $("lighting-scroll").scrollTop = page === "lighting" ? lightScroll : 0;
     if (page !== section && shown !== "lighting") $(page).scrollTop = 0;
     updateHeader();
+    if (page === "health") updateCoverStatus();
     if (focus && page !== section) $("page-title").focus({preventScroll:true});
     if (wasNested && page === section && focus) {
       const target = previousFocus?.isConnected && previousFocus.getClientRects().length ? previousFocus : $("page-title");
@@ -350,6 +354,84 @@
     return pending.profile_epoch === incoming.profile_epoch ? "waiting" : "changed";
   }
 
+  function stopCoverStatus() {
+    clearTimeout(coverTimer);
+    coverRequest++;
+    coverBusy = false;
+    $("cover-refresh").disabled = true;
+    $("cover-progress").hidden = true;
+    text($("cover-status"), "Checking covers…");
+    text($("cover-refresh"), "Refresh covers");
+    $("cover-status").classList.remove("attention");
+  }
+
+  function renderCovers(data, requested) {
+    const progress = $("cover-progress"), button = $("cover-refresh");
+    const {ready, total, eligible, running, checked, planned, pending, problem, retry_after} = data;
+    const readyText = `${ready} of ${total} ready`;
+    const issues = {
+      limited: "Spotify needs a break.", credentials: "Check the Spotify connection.",
+      network: "Couldn’t reach Spotify.", spotify: "Spotify is unavailable.",
+      storage: "Couldn’t save covers.", failed: "Refresh interrupted.",
+    };
+    let status;
+    if (running) {
+      status = `Checked ${checked} of ${planned}. You can leave Settings.`;
+      progress.max = Math.max(1, planned);
+      progress.value = checked;
+    } else if (!total) status = "No records on the Vinyl shelf.";
+    else if (!eligible) status = "These records use their original covers.";
+    else if (problem) {
+      const retry = retry_after ? ` Try again in ${retry_after} s.` : " Try again.";
+      status = readyText + " · " + (issues[problem] || issues.failed) + retry;
+    } else if (pending && planned && checked === planned && data.saved < planned) {
+      status = readyText + ". Other records keep their original covers.";
+    } else if (pending && ready < eligible) {
+      status = readyText + ` · ${pending} to check`;
+    } else {
+      const expiry = new Date(data.expires_at * 1000).toLocaleDateString(undefined, {day: "numeric", month: "short"});
+      status = readyText + (requested ? " · Already up to date" : " · Refresh by " + expiry);
+      if (total > eligible) status += ". Other records use original art.";
+    }
+    text($("cover-status"), status);
+    $("cover-status").classList.toggle("attention", !!problem);
+    progress.hidden = !running;
+    text(button, running ? "Refreshing…" : "Refresh covers");
+    button.disabled = running || !eligible || retry_after > 0;
+    if (running || retry_after) {
+      const delay = running ? 2400 : Math.min(10, retry_after) * 1000;
+      coverTimer = setTimeout(() => updateCoverStatus(), delay);
+    }
+  }
+
+  async function updateCoverStatus(start = false) {
+    if (!authorised || !overview || document.hidden || page !== "health" || coverBusy) return;
+    clearTimeout(coverTimer);
+    const request = ++coverRequest;
+    coverBusy = true;
+    if (start) {
+      $("cover-refresh").disabled = true;
+      text($("cover-status"), "Checking the Vinyl shelf…");
+    }
+    try {
+      const state = start
+        ? await post("/api/vinyls/covers/refresh", {profile_epoch: overview.profile_epoch})
+        : await api("/api/vinyls/covers");
+      if (request === coverRequest) renderCovers(state, start);
+    } catch (error) {
+      if (request !== coverRequest || handleAuth(error)) return;
+      $("cover-progress").hidden = true;
+      text($("cover-status"), error.status === 409 ? "Listener changed. Checking again…" : "Checking the display connection…");
+      text($("cover-refresh"), "Refresh covers");
+      $("cover-refresh").disabled = true;
+      if (error.status === 409) refreshOverview();
+      coverTimer = setTimeout(() => updateCoverStatus(), 5000);
+    } finally {
+      if (request === coverRequest) coverBusy = false;
+    }
+  }
+  $("cover-refresh").addEventListener("click", () => updateCoverStatus(true));
+
   async function refreshOverview() {
     if (refreshing || document.hidden) return;
     refreshing = true;
@@ -362,6 +444,7 @@
       setLogin(false);
       $("page-notice").hidden = true;
       if (opening) show(section, false);
+      else if (page === "health") updateCoverStatus();
       if (changed) {
         message("account-result", "");
         if (page === "person" || page === "guest-guide") show("library");
@@ -948,10 +1031,11 @@
     event.returnValue = "";
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { clearTimeout(refreshTimer); cancelDiscovery(); }
+    if (document.hidden) { clearTimeout(refreshTimer); stopCoverStatus(); cancelDiscovery(); }
     else { updatePairingExpiry(); refreshOverview(); }
   });
   window.addEventListener("pagehide", () => {
+    stopCoverStatus();
     clearTimeout(refreshTimer);
     cancelDiscovery();
     clearInterval(pairingTimer);

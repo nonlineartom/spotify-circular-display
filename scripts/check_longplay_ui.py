@@ -300,6 +300,34 @@ def exercise_grid(page):
         cancelled()
     page.evaluate("delete navigator.connection;prepareNextGrid()")
     prepared(*six)
+    # A manual refresh on another screen should update the current page in place.
+    epoch, state = page.evaluate("[s.epoch, s.profile]")
+    update = {
+        "profile_epoch": epoch, "profile_state": state,
+        "sections": [{"id": "vinyls", "items": [
+            {"uri": "spotify:album:" + str(i+1).zfill(22), "title": "Album " + str(i),
+             "image": "https://i.scdn.co/image/full" + str(i),
+             "grid_image": "https://i.scdn.co/image/fresh" + str(i)}
+            for i in range(25)
+        ]}],
+    }
+    reads = []
+
+    def fresh_crate(route):
+        reads.append(route.request.method)
+        route.fulfill(json=update, headers={"X-Vinyl-Grid": "1"})
+
+    page.route("**/api/crate", fresh_crate)
+    page.route("**/api/now-playing", lambda r: r.fulfill(status=204, headers={
+        "X-Spotify-Profile-Epoch": epoch, "X-Spotify-Profile-State": state, "X-Vinyl-Grid": "1"
+    }))
+    page.evaluate("async () => { handle('page:1'); await poll(); await crateTask; }")
+    assert page.evaluate("gridRevision === 1 && !crateTask")
+    assert page.evaluate("s.view === 'grid' && s.group === 'vinyls' && s.page === 1")
+    assert page.evaluate("catalogue[6].image.endsWith('/full6') && catalogue[6].gridImage.endsWith('/fresh6')")
+    prepared(*(f"fresh{i}" for i in range(12, 18)))
+    page.evaluate("poll()")
+    assert reads == ["GET"]
     page.evaluate("window.dispatchEvent(new Event('offline'))")
     cancelled()
     page.evaluate("prepareNextGrid();forgetLibrary()")

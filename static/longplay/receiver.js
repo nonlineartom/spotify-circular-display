@@ -31,6 +31,7 @@ async function api(path, payload = null, limit = 6000) {
     data,
     ok: resp.ok,
     status: resp.status,
+    gridRevision: Number(resp.headers.get('X-Vinyl-Grid')) || 0,
     epoch: data.profile_epoch || resp.headers.get('X-Spotify-Profile-Epoch'),
     state: data.profile_state || resp.headers.get('X-Spotify-Profile-State'),
   };
@@ -197,6 +198,8 @@ function receive(reply) {
     stale();
     return;
   }
+  // A refresh started from a phone can finish while this grid is already open.
+  if (lastCrate && reply.gridRevision > gridRevision && !crateTask) refreshLibrary();
   if (s.view === 'room') paintLevels();
   if (reset) say('Listener changed · Draft cleared');
   if (!lastCrate && !crateTask && ['shelf', 'search', 'playlists', 'device', 'groups'].includes(s.view))

@@ -36,6 +36,7 @@ let records = new Map(),
   crateTask = null,
   crateTimer,
   lastCrate = 0,
+  gridRevision = 0,
   crateRetry = 0,
   lengthJob = null,
   scopeSerial = 0,
@@ -153,6 +154,7 @@ function forgetLibrary() {
   lengthJob = null;
   loadState = '';
   lastCrate = 0;
+  gridRevision = 0;
   crateRetry = 0;
   details.clear();
   records.clear();
@@ -243,7 +245,10 @@ function refreshLibrary(manual = false) {
       const reply = await api('/api/crate', null, 16500);
       if (!validScope(reply, generation)) return;
       if (!reply.ok || !Array.isArray(reply.data.sections)) throw Error();
-      if (!reply.data.building || reply.data.sections.length) adoptLibrary(reply.data);
+      if (!reply.data.building || reply.data.sections.length) {
+        adoptLibrary(reply.data);
+        gridRevision = reply.gridRevision;
+      }
       else loadState = 'Updating';
       if (reply.data.building && ++crateRetry <= 5)
         crateTimer = setTimeout(() => refreshLibrary(), 3000 * crateRetry);

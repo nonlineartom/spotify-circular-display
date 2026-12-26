@@ -139,6 +139,13 @@
         <script src="/static/longplay/switch.js" defer></script>
         {% endif %}
         <a class="line action" href="/longplay/pressings" id="pressing-link">Vinyl shelf &amp; side marks {{ icon('next') }}</a>
+        <div id="vinyl-covers" class="line">
+          <span><strong>Vinyl grid covers</strong>
+            <small id="cover-status" role="status">Checking covers…</small>
+            <progress id="cover-progress" aria-label="Records checked" max="1" value="0" hidden></progress>
+          </span>
+          <button id="cover-refresh" type="button" class="button" aria-describedby="cover-status" disabled>Refresh covers</button>
+        </div>
         <dl id="health-list"></dl>
         <button id="show-shortcuts" type="button" class="line action">Touch shortcuts {{ icon('next') }}</button>
         <a href="/connect?from=settings" id="how-to-play" class="line action">How to play {{ icon('next') }}</a>

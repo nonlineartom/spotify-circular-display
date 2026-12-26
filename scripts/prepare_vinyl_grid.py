@@ -9,11 +9,10 @@ import time
 from contextlib import redirect_stdout
 from pathlib import Path
 
-import requests
-
 # Use the same app configuration and credential flow as the display.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from vinyl_covers import lookup_covers
 from vinyl_library import VinylCatalogError, cache_grid_images, grid_key, load_vinyls
 
 
@@ -27,40 +26,15 @@ def prepare(backend, path, write_cache=False):
     print(f"Records {len(records)}, cached {cached}, to check {len(pending)}", flush=True)
     if not pending:
         return 0
-    with redirect_stdout(io.StringIO()):
-        token = backend.get_client_token()
-    if not token:
-        print("Spotify catalog credentials unavailable. No changes made.")
-        return 1
-
-    updates = {}
-    stopped = None
-    for number, record in enumerate(pending, 1):
-        if number > 1:
-            time.sleep(2)
-        album_id = record["uri"].rsplit(":", 1)[1]
-        try:
-            response = backend._album_response(album_id, token)
-            if response.status_code == 404:
-                continue
-            if response.status_code != 200:
-                stopped = f"Stopped on Spotify HTTP {response.status_code}."
-                if response.status_code == 429:
-                    delay = response.headers.get("Retry-After", "")
-                    if delay.isdecimal():
-                        stopped += f" Wait at least {delay} seconds before trying again."
-                break
-            variant = backend._verified_grid_image(response.json(), album_id, record["image"])
-        except (requests.RequestException, ValueError):
-            stopped = "Stopped on a network or response error."
-            break
-        if variant:
-            updates[grid_key(record)] = variant["grid_image"]
+    def progress(number, matched):
         if number % 10 == 0:
-            print(f"Checked {number}, matched {len(updates)}", flush=True)
+            print(f"Checked {number}, matched {matched}", file=output, flush=True)
 
+    output = sys.stdout
+    with redirect_stdout(io.StringIO()):
+        updates, stopped, delay = lookup_covers(backend, pending, progress, time.sleep)
     if stopped:
-        print(stopped)
+        print(f"Cover refresh stopped ({stopped}). Wait at least {delay} seconds before trying again.")
     if write_cache and updates:
         try:
             saved = cache_grid_images(path, updates)

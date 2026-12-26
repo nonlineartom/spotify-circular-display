@@ -161,6 +161,25 @@ def register_collection_routes(app, backend):
             return jsonify({"error": "The shared Vinyl collection could not be saved."}), 503
         return jsonify({**result, **backend._public_profile_context(context)})
 
+    @app.get("/api/vinyls/covers")
+    @backend.owner_required
+    def vinyl_cover_status():
+        return jsonify(backend._vinyl_covers.status())
+
+    @app.post("/api/vinyls/covers/refresh")
+    @backend.owner_required
+    def refresh_vinyl_covers():
+        data = backend._request_json_object()
+        if data is None:
+            return jsonify({"error": "JSON object required"}), 400
+        context = backend._library_request_context(data.get("profile_epoch"))
+        if context is None or not backend._crate_context_is_current(context):
+            return backend._profile_changed_response()
+        # This is the shared physical catalog. Use only server-held identifiers
+        # and app credentials. No user library or playback token enters the job.
+        state = backend._vinyl_covers.status(start=True)
+        return jsonify(state), 202 if state["running"] else 200
+
     @app.get("/api/vinyls/search")
     @backend.owner_required
     def vinyls_search():

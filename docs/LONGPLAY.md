@@ -17,11 +17,19 @@ Open **Records → Grid** and swipe in either direction. Longplay prepares up to
 
 The grid prefers the smaller square image supplied by Spotify. An album on Vinyl or Recently spun may use its existing original Spotify cover when there is no smaller one. The player and single-sleeve view always retain the full-size image. Preparing covers does not issue metadata requests or alter the queue. A hidden tab, offline state, Data Saver or a reported 2G connection disables this extra work.
 
-## Vinyl cover trial
+## Refresh Vinyl grid covers
+
+On the panel, open **Menu → Room → Device → Settings**. On a phone, unlock **Settings → Device**. Find **Vinyl grid covers** next to **Vinyl shelf & side marks** and tap **Refresh covers**.
+
+The counter shows how many records have a small cover. You can return to the player during the check. Reopening Device shows the same job, even from another screen. A refresh asks Spotify about missing covers and those checked at least 24 hours ago. Repeat taps skip recent matches. The screen shows progress and any retry delay. The panel picks up a completed update on its next playback poll without losing the selected page.
+
+Covers last seven days. Refresh before the date shown to keep them ready. Expired or unavailable covers fall back to original artwork until a later check succeeds. **Refresh library** updates the listening account’s records and playlists separately.
+
+### How it works
 
 Longplay uses the same 229 px grid for Saved and Vinyl. If Spotify confirms the album ID, original artwork and a suitable 229–360 px square in its [album response](https://developer.spotify.com/documentation/web-api/reference/get-an-album), the grid can use that smaller image. The shelf, record detail and player keep the original. Local art, changed editions, unknown sizes and unavailable alternatives fall back to the existing cover. A new Vinyl addition can reuse its verification response without another request.
 
-For existing records run this from the project root using the display’s Python environment and configuration. Set `SPOTIFY_DISPLAY_VINYLS` to the same catalogue the service uses, or pass `--catalog /path/to/vinyls.json`. The default is a **read-only check**. Both commands contact Spotify for missing entries. Run just the second one to prepare covers in a single pass.
+As an alternative for operators, the command-line tool fills missing or expired entries. Run it from the project root using the display’s Python environment and configuration. Set `SPOTIFY_DISPLAY_VINYLS` to the same catalogue the service uses, or pass `--catalog /path/to/vinyls.json`. The default is a **read-only check**. Both commands contact Spotify for missing entries. Run just the second one to prepare covers in a single pass.
 
 ```sh
 python3 scripts/prepare_vinyl_grid.py
@@ -30,8 +38,8 @@ python3 scripts/prepare_vinyl_grid.py --write-cache
 
 - The tool makes one request at a time with two seconds between lookups, using the display’s app credentials. It skips missing albums, stops on network and service failures, reports a supplied [rate limit delay](https://developer.spotify.com/documentation/web-api/concepts/rate-limits) and exits with a failure status on interruption. A write run keeps matches confirmed before a service error. A later run skips valid entries.
 - The private cache sits beside the resolved catalogue, for example `vinyls.json.longplay-grid.json`. It contains a hash of each album URI and original cover pair, an official variant URL and an expiry. The file holds no artwork bytes, titles, credentials or notes. The catalogue remains byte-for-byte unchanged during preparation. Concurrent changes are checked again before the cache is replaced.
-- Each entry expires after seven days, a trial setting for [temporary performance caching](https://developer.spotify.com/terms). Rerun with `--write-cache` to refresh missing or expired entries. The trial installs no recurring task. Loading the collection reads local data only. A page turn can still fetch cover images.
-- Rebuild the collection or let it refresh before testing **Records → Vinyl → Grid**. Remove the generated cache to discard the prepared entries. It is safe to run older code with the cache present. A future addition can create it again on this branch. Rolling the code back also disables those writes.
+- The seven-day lifetime limits [temporary performance caching](https://developer.spotify.com/terms). Refreshing is manual. Loading the collection reads local data only. A page turn can still fetch cover images.
+- After using the command-line tool, reopen the grid or reload the panel. Removing the generated cache discards the prepared entries. Older releases ignore it.
 
 ## Interface selection
 
@@ -39,6 +47,6 @@ With no saved preference the panel boots Classic. **Settings → Device → Use 
 
 ## Verification
 
-Run `bash scripts/validate.sh`. For optional end-to-end checks with Playwright and a local browser run `python3 scripts/check_longplay_ui.py` (add `--channel chrome` for installed Chrome). It uses a temporary server, local art and a simulated receiver. There is no live Spotify connection. The classic check remains `python3 scripts/check_display_ui.py` and settings tests are `python3 -m pytest -q tests/owner_browser.py`.
+Run `bash scripts/validate.sh`. For optional end-to-end checks with Playwright and a local browser run `python3 scripts/check_longplay_ui.py` (add `--channel chrome` for installed Chrome). It uses a temporary server, local art and a simulated receiver. There is no live Spotify connection. The classic check remains `python3 scripts/check_display_ui.py` and settings tests are `python3 -m pytest -q tests/owner_browser.py` (set `PLAYWRIGHT_CHANNEL=chrome` to test with installed Chrome).
 
 All assets are local. The wave is original art from the Longplay study. Archivo, DM Sans and IBM Plex Mono have their OFL files alongside them. The black and white Spotify wordmarks are from the [official design kit](https://developer.spotify.com/documentation/design) and belong to Spotify. They are used for attribution. No Spotify catalogue images or music are included in the release.
