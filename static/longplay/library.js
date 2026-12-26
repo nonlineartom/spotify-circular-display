@@ -87,30 +87,57 @@ function nowRecord() {
 }
 // At most one extra page. A handoff, a hidden window or rapid navigation
 // drops speculative work. Never block a visible image on the warm list.
-let warmedGrid = [], gridGeneration = 0, warmTimer;
+let warmedGrid = [],
+  gridGeneration = 0,
+  warmTimer,
+  pageDirection = 1;
+// No extra metadata requests. Only an existing canonical sleeve URL from
+// Vinyl or Recently spun may substitute for a missing grid variant.
+function warmableCover(record) {
+  if (record.gridImage) return record.gridImage;
+  if (!record.groups.some((name) => name === 'vinyls' || name === 'recent')) return '';
+  return /^https:\/\/i\.scdn\.co\/image\/[A-Za-z0-9]{1,192}$/.test(record.image)
+    ? record.image
+    : '';
+}
 function clearGridWarmup() {
   gridGeneration++;
   clearTimeout(warmTimer);
+  // Drop pending offscreen references too. Visible nodes own their own requests.
+  for (const image of warmedGrid) image.removeAttribute('src');
   warmedGrid.length = 0;
+}
+function mayPrepareGrid() {
+  const network = navigator.connection;
+  return (
+    s.view === 'grid' &&
+    !s.offline &&
+    !document.hidden &&
+    navigator.onLine !== false &&
+    !network?.saveData &&
+    !['slow-2g', '2g'].includes(network?.effectiveType)
+  );
 }
 function prepareNextGrid() {
   clearGridWarmup();
-  if (s.view !== 'grid' || document.hidden || s.offline || navigator.connection?.saveData) return;
-  const list = rack(), count = Math.ceil(list.length / 6);
+  if (s.view !== 'grid') pageDirection = 1;
+  if (!mayPrepareGrid()) return;
+  const list = rack(),
+    count = Math.ceil(list.length / 6);
   if (count < 2) return;
-  const from = ((s.page + 1) % count) * 6;
-  const images = list.slice(from, from + 6).filter(r => r.gridImage);
+  const from = mod(s.page + pageDirection, count) * 6;
+  const images = [...new Set(list.slice(from, from + 6).map(warmableCover).filter(Boolean))];
   if (!images.length) return;
   const token = gridGeneration;
   warmTimer = setTimeout(async () => {
     await Promise.allSettled($$('.matrix img', panel).map(node => node.decode()));
-    if (gridGeneration !== token || s.view !== 'grid' || document.hidden || s.offline) return;
-    warmedGrid = images.map(r => {
+    if (gridGeneration !== token || !mayPrepareGrid()) return;
+    warmedGrid = images.map((src) => {
       const image = new Image();
       image.referrerPolicy = 'no-referrer';
       image.decoding = 'async';
       image.fetchPriority = 'low';
-      image.src = r.gridImage;
+      image.src = src;
       image.decode().catch(() => {});
       return image;
     });
@@ -118,6 +145,7 @@ function prepareNextGrid() {
 }
 
 function forgetLibrary() {
+  pageDirection = 1;
   clearGridWarmup();
   clearTimeout(crateTimer);
   scopeSerial++;

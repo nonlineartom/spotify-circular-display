@@ -548,6 +548,7 @@ function handle(command) {
       break;
     case 'page':
       if (!rack().length) break;
+      pageDirection = n < 0 ? -1 : 1;
       s.page = mod(s.page + n, Math.ceil(rack().length / 6));
       render();
       break;
@@ -896,6 +897,13 @@ window.addEventListener(
 );
 panel.addEventListener('contextmenu', (e) => e.preventDefault());
 window.addEventListener('resize', fitWindow);
+window.addEventListener('offline', clearGridWarmup);
+window.addEventListener('online', prepareNextGrid);
+// Throughput estimates can change on each download. Cancel on a downgrade,
+// but never restart a prefetch just because the connection estimate moved.
+navigator.connection?.addEventListener?.('change', () => {
+  if (!mayPrepareGrid()) clearGridWarmup();
+});
 document.addEventListener('visibilitychange', () => {
   prepareNextGrid();
   motor();

@@ -107,6 +107,7 @@ function stale() {
   s.buffering = false;
   s.volume = null;
   if (!was) {
+    clearGridWarmup();
     if (['listen', 'deck', 'welcome', 'device', 'room', 'standby'].includes(s.view)) repaint();
     else {
       motor();

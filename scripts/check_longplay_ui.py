@@ -213,6 +213,103 @@ def exercise(page, mock, base, picture):
     )
 
 
+def exercise_grid(page):
+    """Test the production grid with a short final page and intercepted image requests."""
+    art = Path(__file__).resolve().parents[1] / "static/longplay/sun.webp"
+    seen = []
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def intercept(route):
+        req = route.request
+        token = urlsplit(req.url).path.split("/")[-1]
+        if req.method != "GET" or req.headers.get("referer"):
+            errors.append("Unexpected grid image request")
+        seen.append(token)
+        if token == "small3":
+            return route.abort()
+        return route.fulfill(path=art, content_type="image/webp")
+
+    page.route("https://i.scdn.co/**", intercept)
+    page.wait_for_function("s.epoch && !s.offline && !crateTask")
+    page.evaluate(
+        """() => {
+          const items = Array.from({length:25}, (_, i) => ({
+            uri: 'spotify:album:' + String(i+1).padStart(22,'0'),
+            title: 'Album ' + i,
+            image: 'https://i.scdn.co/image/full' + i,
+            grid_image: i % 2 ? 'https://i.scdn.co/image/small' + i : ''
+          }));
+          // Two original covers on the middle page share a request.
+          items[14].image = items[12].image;
+          adoptLibrary({sections:[{id:'vinyls',items}]});
+          s.group = 'vinyls';
+          s.index = 0;
+          handle('grid');
+        }"""
+    )
+
+    def prepared(*expected):
+        page.wait_for_function(
+            """a => warmedGrid.length === a.length &&
+               warmedGrid.every((img,i) => img.complete && img.naturalWidth &&
+               img.src.endsWith('/' + a[i]) && img.fetchPriority === 'low')""",
+            arg=list(expected),
+        )
+
+    def cancelled():
+        page.wait_for_timeout(230)
+        assert page.evaluate("warmedGrid.length===0")
+
+    six = ("full6", "small7", "full8", "small9", "full10", "small11")
+    prepared(*six)
+    assert "small3" in seen and "full3" in seen
+    assert page.evaluate("catalogue[1].image.endsWith('/full1') && !catalogue[3].gridImage")
+    assert "full7" not in seen and "full12" not in seen
+    page.locator('[data-do="page:1"]').tap()
+    prepared("full12", "small13", "small15", "full16", "small17")
+    page.evaluate("handle('page:1');handle('page:1')")
+    prepared("full24")
+    page.keyboard.press("ArrowLeft")
+    prepared(*six)
+    page.evaluate("handle('page:-1');handle('page:-1')")
+    prepared("full24")
+    page.evaluate("handle('page:-1')")
+    assert page.locator(".matrix img").count() == 1
+    prepared("full18", "small19", "full20", "small21", "full22", "small23")
+    # A new visit must default to forward even if the previous turn was back.
+    page.evaluate("handle('back');handle('grid')")
+    prepared(*six)
+    assert page.evaluate(
+        """() => {
+          const untrusted = ['http://i.scdn.co/image/a', '/static/test', 'https://i.scdn.co/image/a?x',
+                             'https://i.scdn.co.example.org/image/a'];
+          return untrusted.every(image => !warmableCover({image,groups:['vinyls']})) &&
+            !warmableCover({image:'https://i.scdn.co/image/a',groups:['saved']}) &&
+            !!warmableCover({image:'https://i.scdn.co/image/a',groups:['recent']});
+        }"""
+    )
+    for network in ({"saveData": True}, {"effectiveType": "2g"}):
+        page.evaluate(
+            """network => {
+              Object.defineProperty(navigator,'connection',{value:network,configurable:true});
+              prepareNextGrid();
+            }""",
+            network,
+        )
+        cancelled()
+    page.evaluate("delete navigator.connection;prepareNextGrid()")
+    prepared(*six)
+    page.evaluate("window.dispatchEvent(new Event('offline'))")
+    cancelled()
+    page.evaluate("prepareNextGrid();forgetLibrary()")
+    cancelled()
+    assert page.evaluate("pageDirection === 1")
+    assert not errors, errors
+    print("Passed grid reversals, wrap, fallback, deduplication, slow networks and reset", flush=True)
+
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--screenshots", type=Path)
@@ -249,6 +346,7 @@ def main():
                     exercise(
                         page, mock, f"http://127.0.0.1:{httpd.server_port}", capture
                     )
+                    exercise_grid(page)
                 except Exception:
                     capture("failure")
                     raise
