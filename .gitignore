@@ -47,6 +47,8 @@ deploy/lan-https.json
 # Private collection and operator evidence (kept locally)
 data/vinyls.json
 data/vinyls.json.lock
+*.longplay-grid.json
+.vinyl-grid-*
 docs/*.private.md
 docs/LIVE_*.md
 docs/AUDIT_2026-09-12.md

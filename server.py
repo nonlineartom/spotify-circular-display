@@ -53,7 +53,7 @@ from flask import (
 import longplay
 from backlight import BacklightController
 from collection_routes import register_collection_routes
-from vinyl_library import load_vinyls
+from vinyl_library import SPOTIFY_COVER, load_vinyls
 from spotify_profiles import (
     AliasCollisionError,
     ProfileLimitError,
@@ -995,6 +995,15 @@ def lookup_track(track_id):
         return None
 
 
+def _album_response(album_id, token):
+    return _http.get(
+        f"{SPOTIFY_API_BASE}/albums/{album_id}",
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=5,
+        allow_redirects=False,
+    )
+
+
 def lookup_album(album_id):
     """Look up a sanitized catalog album via client credentials.
 
@@ -1010,11 +1019,7 @@ def lookup_album(album_id):
         return None
 
     try:
-        resp = _http.get(
-            f"{SPOTIFY_API_BASE}/albums/{album_id}",
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=5,
-        )
+        resp = _album_response(album_id, token)
         if resp.status_code != 200:
             print(f"Album lookup error for {album_id}: {resp.status_code}")
             _album_cache.set(album_id, {}, ttl=90)
@@ -1035,6 +1040,7 @@ def lookup_album(album_id):
             "type": "album",
             **_sanitize_album_metadata(data),
         }
+        info.update(_verified_grid_image(data, album_id, info["image"]))
         _album_cache[album_id] = info
         return info
     except Exception as e:
@@ -1406,9 +1412,26 @@ def _grid_image(images):
             w, h, url = image.get("width"), image.get("height"), image.get("url")
             if (type(w) is int and type(h) is int and 229 <= w == h <= 360
                     and isinstance(url, str)
-                    and re.fullmatch(r"https://i\.scdn\.co/image/[a-zA-Z0-9]{1,192}", url)):
+                    and SPOTIFY_COVER.fullmatch(url)):
                 options.append((w, url))
     return {"grid_image": min(options)[1]} if options else {}
+
+
+def _verified_grid_image(data, album_id, original):
+    """Do not pair a local pressing with a different edition or replaced cover."""
+    if (not isinstance(data, dict) or data.get("id") != album_id
+            or data.get("uri", f"spotify:album:{album_id}") != f"spotify:album:{album_id}"
+            or not isinstance(original, str) or not SPOTIFY_COVER.fullmatch(original)):
+        return {}
+    images = data.get("images")
+    if _first_image_url(images) != original:
+        return {}
+    full = images[0]
+    w, h = full.get("width"), full.get("height")
+    if type(w) is not int or type(h) is not int or not w == h > 360:
+        return {}
+    variant = _grid_image(images)
+    return variant if variant.get("grid_image") != original else {}
 
 
 def _token_lifetime(value):

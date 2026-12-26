@@ -1,18 +1,22 @@
 """Load the physical record collection without Spotify calls on the browse path."""
 
 import fcntl
+import hashlib
 import json
 import os
 import re
 import stat
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from datetime import date
 
-
 MAX_CATALOG_BYTES = 512 * 1024
 MAX_VINYLS = 250
+MAX_GRID_BYTES = 128 * 1024
+GRID_TTL_SECONDS = 7 * 24 * 60 * 60
+SPOTIFY_COVER = re.compile(r"https://i\.scdn\.co/image/[A-Za-z0-9]{1,192}\Z")
 ALBUM_URI = re.compile(r"spotify:album:[A-Za-z0-9]{22}\Z")
 _catalog_write_lock = threading.RLock()
 
@@ -23,6 +27,83 @@ class VinylValidationError(ValueError):
 
 class VinylCatalogError(ValueError):
     """The existing catalog cannot safely accept an addition."""
+
+
+def grid_key(album):
+    """Bind a disposable variant to both an exact edition and its current artwork."""
+    uri, image = album.get("uri"), album.get("image")
+    if (isinstance(uri, str) and ALBUM_URI.fullmatch(uri)
+            and isinstance(image, str) and SPOTIFY_COVER.fullmatch(image)):
+        return hashlib.sha256((uri + "\0" + image).encode("ascii")).hexdigest()
+    return None
+
+
+def _grid_path(path):
+    return os.path.realpath(os.fsdecode(path)) + ".longplay-grid.json"
+
+
+def _read_grid(path):
+    target = _grid_path(path)
+    try:
+        if not stat.S_ISREG(os.lstat(target).st_mode):
+            return {}
+        with open(target, "rb") as source:
+            raw = source.read(MAX_GRID_BYTES + 1)
+        if len(raw) > MAX_GRID_BYTES:
+            return {}
+        cache = json.loads(raw, object_pairs_hook=_unique_json_object)
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        return {}
+    if not isinstance(cache, dict) or len(cache) > MAX_VINYLS:
+        return {}
+    now = int(time.time())
+    result = {}
+    for key, value in cache.items():
+        if not re.fullmatch(r"[0-9a-f]{64}", key) or not isinstance(value, dict):
+            continue
+        url, expires = value.get("url"), value.get("expires")
+        if (isinstance(url, str) and SPOTIFY_COVER.fullmatch(url)
+                and type(expires) is int and now < expires <= now + GRID_TTL_SECONDS):
+            result[key] = {"url": url, "expires": expires}
+    return result
+
+
+def cache_grid_images(path, updates):
+    """Merge confirmed URLs with a fresh inventory under the catalog lock.
+
+    Recheck each key after network reads. Only the optional index is replaced.
+    """
+    target = _grid_path(path)
+    with _edit_albums(path) as albums:
+        current = _read_grid(path)
+        merged = {}
+        expires = int(time.time()) + GRID_TTL_SECONDS
+        for album in albums:
+            key = grid_key(album)
+            if not key:
+                continue
+            url = updates.get(key)
+            if isinstance(url, str) and SPOTIFY_COVER.fullmatch(url) and url != album["image"]:
+                merged[key] = {"url": url, "expires": expires}
+            elif key in current and current[key]["url"] != album["image"]:
+                merged[key] = current[key]
+        if merged != current:
+            if os.path.lexists(target) and not stat.S_ISREG(os.lstat(target).st_mode):
+                raise OSError("Grid cache is not a regular file")
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(target),
+                                                 prefix=".vinyl-grid-", delete=False) as out:
+                    temporary = out.name
+                    json.dump(merged, out, separators=(",", ":"))
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(temporary, target)
+                temporary = None
+            finally:
+                if temporary is not None:
+                    os.unlink(temporary)
+        return sum(merged[key]["url"] == url for key, url in updates.items() if key in merged)
 
 
 def load_vinyls(path):
@@ -39,6 +120,7 @@ def load_vinyls(path):
     if not isinstance(albums, list):
         return []
 
+    grid = _read_grid(path)
     items, seen = [], set()
     for album in albums[:MAX_VINYLS]:
         if not isinstance(album, dict):
@@ -60,6 +142,9 @@ def load_vinyls(path):
             "accent": "#d8b96a",
             "type": "album",
         }
+        cover = grid.get(grid_key(item), {}).get("url")
+        if cover and cover != item["image"]:
+            item["grid_image"] = cover
         if album.get("availability") == "unavailable":
             item["playable"] = False
             note = album.get("availability_note")

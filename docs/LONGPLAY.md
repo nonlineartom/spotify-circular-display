@@ -17,6 +17,22 @@ Open **Records → Grid** and swipe in either direction. Longplay prepares up to
 
 The grid prefers the smaller square image supplied by Spotify. An album on Vinyl or Recently spun may use its existing original Spotify cover when there is no smaller one. The player and single-sleeve view always retain the full-size image. Preparing covers does not issue metadata requests or alter the queue. A hidden tab, offline state, Data Saver or a reported 2G connection disables this extra work.
 
+## Vinyl cover trial
+
+Longplay uses the same 229 px grid for Saved and Vinyl. If Spotify confirms the album ID, original artwork and a suitable 229–360 px square in its [album response](https://developer.spotify.com/documentation/web-api/reference/get-an-album), the grid can use that smaller image. The shelf, record detail and player keep the original. Local art, changed editions, unknown sizes and unavailable alternatives fall back to the existing cover. A new Vinyl addition can reuse its verification response without another request.
+
+For existing records run this from the project root using the display’s Python environment and configuration. Set `SPOTIFY_DISPLAY_VINYLS` to the same catalogue the service uses, or pass `--catalog /path/to/vinyls.json`. The default is a **read-only check**. Both commands contact Spotify for missing entries. Run just the second one to prepare covers in a single pass.
+
+```sh
+python3 scripts/prepare_vinyl_grid.py
+python3 scripts/prepare_vinyl_grid.py --write-cache
+```
+
+- The tool makes one request at a time with two seconds between lookups, using the display’s app credentials. It skips missing albums, stops on network and service failures, reports a supplied [rate limit delay](https://developer.spotify.com/documentation/web-api/concepts/rate-limits) and exits with a failure status on interruption. A write run keeps matches confirmed before a service error. A later run skips valid entries.
+- The private cache sits beside the resolved catalogue, for example `vinyls.json.longplay-grid.json`. It contains a hash of each album URI and original cover pair, an official variant URL and an expiry. The file holds no artwork bytes, titles, credentials or notes. The catalogue remains byte-for-byte unchanged during preparation. Concurrent changes are checked again before the cache is replaced.
+- Each entry expires after seven days, a trial setting for [temporary performance caching](https://developer.spotify.com/terms). Rerun with `--write-cache` to refresh missing or expired entries. The trial installs no recurring task. Loading the collection reads local data only. A page turn can still fetch cover images.
+- Rebuild the collection or let it refresh before testing **Records → Vinyl → Grid**. Remove the generated cache to discard the prepared entries. It is safe to run older code with the cache present. A future addition can create it again on this branch. Rolling the code back also disables those writes.
+
 ## Interface selection
 
 With no saved preference the panel boots Classic. **Settings → Device → Use Longplay player** enables it. **Menu → Room → Device → Classic player → Use Classic** switches back. Neither changes the listening account. If a script fails at boot there is a nine-second fallback. From the Pi itself, `/?classic=1` opens the old UI and `/?longplay=1` previews the new one. Proxied requests cannot opt in. The player choice and speed live in `longplay-panel.json` and the shelf notes in `longplay-pressings.json`, alongside the configured vinyl library. These files are independent of the catalogue and credentials. A previous software version ignores them.

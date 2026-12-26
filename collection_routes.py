@@ -11,7 +11,7 @@ from flask import jsonify, request
 
 from vinyl_library import (
     ALBUM_URI, VinylCatalogError, VinylValidationError, add_vinyl,
-    load_vinyls, remove_vinyl, restore_vinyl,
+    cache_grid_images, grid_key, load_vinyls, remove_vinyl, restore_vinyl,
 )
 
 
@@ -217,6 +217,14 @@ def register_collection_routes(app, backend):
                     return backend._profile_changed_response()
                 item, added = add_vinyl(backend.VINYLS_FILE, verified)
                 if added:
+                    key, grid = grid_key(item), album.get("grid_image")
+                    if key and grid:
+                        try:
+                            if cache_grid_images(backend.VINYLS_FILE, {key: grid}):
+                                item["grid_image"] = grid
+                        except (OSError, VinylCatalogError):
+                            # The record is already safe. A missing index uses the original.
+                            pass
                     refresh_vinyl_crates(backend, context)
         except VinylValidationError as error:
             return jsonify({"error": str(error)}), 400

@@ -238,6 +238,27 @@ def test_add_trusts_only_server_metadata_and_preserves_import_notes(collection_c
     assert item["verified_on"] != "1000-01-01"
 
 
+@pytest.mark.parametrize("writable", [True, False])
+def test_grid_uses_only_the_verified_variant_and_does_not_block_add(collection_client, monkeypatch, writable):
+    web, path = collection_client
+    small = "https://i.scdn.co/image/medium"
+    monkeypatch.setattr(server, "lookup_album", lambda _: dict(VERIFIED, grid_image=small))
+    if not writable:
+        def fail(*_):
+            raise OSError("index unavailable")
+
+        monkeypatch.setattr(collection_routes, "cache_grid_images", fail)
+    cache = server._crate_caches["generic"] = {"payload": {"sections": []}}
+    response = web.post("/api/vinyls", json={
+        "uri": URI, "profile_epoch": EPOCH, "grid_image": "https://i.scdn.co/image/forged",
+    })
+    assert response.status_code == 201
+    assert "grid_image" not in json.loads(path.read_text())["albums"][0]
+    for item in (response.get_json()["item"], cache["payload"]["sections"][0]["items"][0]):
+        assert item["image"] == VERIFIED["image"]
+        assert item.get("grid_image") == (small if writable else None)
+
+
 def test_duplicate_add_does_not_rewrite_edition_or_invalidate_cache(collection_client, monkeypatch):
     web, path = collection_client
     raw = json.dumps({"albums": [{**VERIFIED, "title": "Original pressing", "edition_note": "Signed sleeve"}]}).encode()
